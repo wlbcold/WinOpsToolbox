@@ -1,0 +1,1535 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { save as saveFileDialog } from '@tauri-apps/plugin-dialog';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { format as formatSql } from 'sql-formatter';
+import {
+  AlertTriangle,
+  Bookmark,
+  Clock,
+  Copy,
+  Database,
+  Download,
+  FileCode2,
+  History,
+  KeyRound,
+  Layers,
+  LayoutGrid,
+  Leaf,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Play,
+  Plus,
+  Radio,
+  RefreshCw,
+  Table2,
+  Wand2,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { EnvBadge } from '@/components/Common';
+import { api, isTauriEnv } from '@/lib/ipc';
+import {
+  cellToString,
+  copyToClipboard,
+  downloadTextFile,
+  exportRowsAsCsv,
+  exportRowsAsInsertSql,
+  exportRowsAsJson,
+  exportRowsAsMarkdown,
+  exportRowsAsTsv,
+  formatTimeShort,
+} from '@/lib/format';
+import { useAppStore } from '@/store/useAppStore';
+import type {
+  DatabaseInfo,
+  DatabaseObjects,
+  DbConnection,
+  DbType,
+  ServerProfile,
+  SqlFavorite,
+  SqlHistoryItem,
+  SqlQueryResult,
+  TableMeta,
+} from '@/lib/types';
+import { SqlCodeEditor } from './SqlCodeEditor';
+import { ObjectTree } from './ObjectTree';
+import { TableDataView } from './TableDataView';
+import { TableStructureView } from './TableStructureView';
+import { ConnectionModal, CreateDbModal } from './DatabaseModals';
+import { RedisWorkbench } from './RedisWorkbench';
+import { MqttWorkbench } from './MqttWorkbench';
+import { MongoWorkbench } from './MongoWorkbench';
+import { KafkaWorkbench } from './KafkaWorkbench';
+
+const PREVIEW_TABLES: TableMeta[] = [
+  {
+    schemaName: 'main',
+    name: 'users',
+    objectType: 'table',
+    comment: '用户表',
+    rowEstimate: 5,
+    engine: 'SQLite',
+    ddl: '',
+    columns: [
+      { name: 'id', dataType: 'INTEGER', isPrimaryKey: true, nullable: false, defaultValue: '', comment: '主键' },
+      { name: 'username', dataType: 'TEXT', isPrimaryKey: false, nullable: false, defaultValue: '', comment: '用户名' },
+      { name: 'department', dataType: 'TEXT', isPrimaryKey: false, nullable: true, defaultValue: '', comment: '部门' },
+    ],
+  },
+];
+
+type WorkbenchTab =
+  | {
+      id: string;
+      kind: 'sql';
+      title: string;
+      connectionId: string;
+      databaseName: string;
+      content: string;
+      result: SqlQueryResult | null;
+      error: string;
+      running: boolean;
+    }
+  | {
+      id: string;
+      kind: 'table-data';
+      title: string;
+      connectionId: string;
+      databaseName: string;
+      tableName: string;
+      isView: boolean;
+    }
+  | {
+      id: string;
+      kind: 'table-structure';
+      title: string;
+      connectionId: string;
+      databaseName: string;
+      tableName: string;
+      isCreateMode?: boolean;
+    }
+  | {
+      id: string;
+      kind: 'objects';
+      title: string;
+      connectionId: string;
+      databaseName: string;
+    }
+  | {
+      id: string;
+      kind: 'redis';
+      title: string;
+      connectionId: string;
+    }
+  | {
+      id: string;
+      kind: 'mqtt';
+      title: string;
+      connectionId: string;
+    }
+  | {
+      id: string;
+      kind: 'mongodb';
+      title: string;
+      connectionId: string;
+    }
+  | {
+      id: string;
+      kind: 'kafka';
+      title: string;
+      connectionId: string;
+    };
+
+const objKey = (connId: string, dbName: string) => `${connId}::${dbName}`;
+const catKey = (connId: string, dbName: string, cat: string) => `${connId}::${dbName}::${cat}`;
+
+export const DatabasePage: React.FC = () => {
+  const { pushToast, confirm, beginTask, endTask } = useAppStore();
+
+  const [connections, setConnections] = useState<DbConnection[]>([]);
+  const [servers, setServers] = useState<ServerProfile[]>([]);
+  const [databasesByConn, setDatabasesByConn] = useState<Record<string, DatabaseInfo[]>>({});
+  const [objectsByKey, setObjectsByKey] = useState<Record<string, DatabaseObjects>>({});
+  const [loadingKeys, setLoadingKeys] = useState<Set<string>>(new Set());
+
+  const [expandedConns, setExpandedConns] = useState<Set<string>>(new Set());
+  const [expandedDbs, setExpandedDbs] = useState<Set<string>>(new Set());
+  const [expandedCats, setExpandedCats] = useState<Set<string>>(new Set());
+  const [expandedTables, setExpandedTables] = useState<Set<string>>(new Set());
+
+  const [activeConnId, setActiveConnId] = useState('');
+  const [activeDbName, setActiveDbName] = useState('');
+
+  const [tabs, setTabs] = useState<WorkbenchTab[]>([
+    {
+      id: 'sql-init',
+      kind: 'sql',
+      title: '查询 1',
+      connectionId: '',
+      databaseName: '',
+      content: `-- 双击左侧连接展开全部数据库，双击表名直接打开表数据，右键更多操作（同 Navicat）\n-- 输入 fr 自动提示 FROM，按 Tab 补全；Ctrl+Enter 执行当前语句\n\nSELECT 1;`,
+      result: null,
+      error: '',
+      running: false,
+    },
+  ]);
+  const [activeTabId, setActiveTabId] = useState('sql-init');
+
+  const [sidePanel, setSidePanel] = useState<'none' | 'history' | 'favorites'>('none');
+  const [historyItems, setHistoryItems] = useState<SqlHistoryItem[]>([]);
+  const [favorites, setFavorites] = useState<SqlFavorite[]>([]);
+
+  const [connModalState, setConnModalState] = useState<(Partial<DbConnection> & { password?: string }) | null>(null);
+  const [createDbConn, setCreateDbConn] = useState<DbConnection | null>(null);
+  const [cellPreview, setCellPreview] = useState<{ col: string; val: string } | null>(null);
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const [splitRatio, setSplitRatio] = useState(50);
+  const [sortState, setSortState] = useState<{ colIdx: number; asc: boolean } | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const resultScrollRef = useRef<HTMLDivElement>(null);
+
+  const setLoading = (key: string, busy: boolean) => {
+    setLoadingKeys((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
+  const fetchDatabases = useCallback(
+    async (conn: DbConnection, autoExpandFirst = false) => {
+      if (!isTauriEnv()) return;
+      const lk = `conn::${conn.id}`;
+      setLoading(lk, true);
+      try {
+        const list = await api.listDatabases(conn.id);
+        setDatabasesByConn((prev) => ({ ...prev, [conn.id]: list }));
+        setExpandedConns((prev) => new Set(prev).add(conn.id));
+        if (autoExpandFirst && list.length > 0) {
+          const preferred =
+            (conn.databaseName && list.find((d) => d.name === conn.databaseName)) ||
+            list.find((d) => !d.isSystem) ||
+            list[0];
+          if (preferred) {
+            setActiveConnId(conn.id);
+            setActiveDbName(preferred.name);
+            // Update initial SQL tab if it has no connection yet
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.kind === 'sql' && !t.connectionId
+                  ? { ...t, connectionId: conn.id, databaseName: preferred.name }
+                  : t,
+              ),
+            );
+          }
+        }
+      } catch (e) {
+        pushToast({ type: 'error', title: `获取「${conn.name}」数据库列表失败`, detail: String(e) });
+      } finally {
+        setLoading(lk, false);
+      }
+    },
+    [pushToast],
+  );
+
+  const fetchObjects = useCallback(
+    async (conn: DbConnection, dbName: string, forceRefresh = false) => {
+      if (!isTauriEnv() || !dbName) return;
+      const key = objKey(conn.id, dbName);
+      setLoading(key, true);
+      try {
+        const objs = await api.listDbObjects(conn.id, dbName, forceRefresh);
+        setObjectsByKey((prev) => ({ ...prev, [key]: objs }));
+        setExpandedDbs((prev) => new Set(prev).add(key));
+        setExpandedCats((prev) => new Set(prev).add(catKey(conn.id, dbName, 'tables')));
+        if (forceRefresh) {
+          pushToast({
+            type: 'success',
+            title: `${dbName} 结构已刷新`,
+            detail: `${objs.tables.length} 张表 · ${objs.views.length} 个视图`,
+          });
+        }
+      } catch (e) {
+        pushToast({ type: 'error', title: `读取 ${dbName} 表结构失败`, detail: String(e) });
+      } finally {
+        setLoading(key, false);
+      }
+    },
+    [pushToast],
+  );
+
+  const loadConnections = useCallback(async () => {
+    if (!isTauriEnv()) return;
+    try {
+      const [list, srvList, favList] = await Promise.all([
+        api.listDbConnections(),
+        api.listServers(),
+        api.listSqlFavorites(),
+      ]);
+      setConnections(list);
+      setServers(srvList);
+      setFavorites(favList);
+      if (list.length > 0 && !activeConnId) {
+        const firstSql = list.find(
+          (c) => c.dbType !== 'redis' && c.dbType !== 'mqtt' && c.dbType !== 'mongodb' && c.dbType !== 'kafka',
+        );
+        if (firstSql) {
+          setActiveConnId(firstSql.id);
+          void fetchDatabases(firstSql, true);
+        }
+      }
+    } catch (e) {
+      pushToast({ type: 'error', title: '加载数据库连接失败', detail: String(e) });
+    }
+  }, [activeConnId, fetchDatabases, pushToast]);
+
+  useEffect(() => {
+    void loadConnections();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const loadHistory = useCallback(async (connId?: string) => {
+    if (!isTauriEnv()) return;
+    try {
+      setHistoryItems(await api.listSqlHistory(connId, 80));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (sidePanel === 'history') void loadHistory(activeConnId || undefined);
+  }, [sidePanel, activeConnId, loadHistory]);
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
+    [tabs, activeTabId],
+  );
+
+  const getConn = (id: string) => connections.find((c) => c.id === id) ?? null;
+
+  const openOrFocusTab = (newTab: WorkbenchTab) => {
+    setTabs((prev) => {
+      if (prev.some((t) => t.id === newTab.id)) return prev;
+      return [...prev, newTab];
+    });
+    setActiveTabId(newTab.id);
+  };
+
+  const closeTab = (id: string) => {
+    setTabs((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((t) => t.id !== id);
+      if (activeTabId === id) setActiveTabId(next[Math.max(0, next.length - 1)].id);
+      return next;
+    });
+  };
+
+  const handleToggleConn = (conn: DbConnection) => {
+    if (expandedConns.has(conn.id)) {
+      setExpandedConns((prev) => {
+        const next = new Set(prev);
+        next.delete(conn.id);
+        return next;
+      });
+    } else {
+      setActiveConnId(conn.id);
+      if (databasesByConn[conn.id]) {
+        setExpandedConns((prev) => new Set(prev).add(conn.id));
+      } else {
+        void fetchDatabases(conn, false);
+      }
+    }
+  };
+
+  const handleToggleDb = (conn: DbConnection, dbName: string) => {
+    const key = objKey(conn.id, dbName);
+    setActiveConnId(conn.id);
+    setActiveDbName(dbName);
+    if (expandedDbs.has(key)) {
+      setExpandedDbs((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    } else if (objectsByKey[key]) {
+      setExpandedDbs((prev) => new Set(prev).add(key));
+    } else {
+      void fetchObjects(conn, dbName, false);
+    }
+  };
+
+  const handleOpenObjectsOverview = (conn: DbConnection, dbName: string) => {
+    setActiveConnId(conn.id);
+    setActiveDbName(dbName);
+    const key = objKey(conn.id, dbName);
+    if (!objectsByKey[key]) void fetchObjects(conn, dbName, false);
+    openOrFocusTab({
+      id: `obj::${conn.id}::${dbName}`,
+      kind: 'objects',
+      title: `${dbName} 对象`,
+      connectionId: conn.id,
+      databaseName: dbName,
+    });
+  };
+
+  const handleOpenTableData = (conn: DbConnection, dbName: string, table: TableMeta) => {
+    setActiveConnId(conn.id);
+    setActiveDbName(dbName);
+    openOrFocusTab({
+      id: `data::${conn.id}::${dbName}::${table.name}`,
+      kind: 'table-data',
+      title: table.name,
+      connectionId: conn.id,
+      databaseName: dbName,
+      tableName: table.name,
+      isView: table.objectType === 'view',
+    });
+  };
+
+  const handleOpenTableStructure = (conn: DbConnection, dbName: string, table: TableMeta) => {
+    setActiveConnId(conn.id);
+    setActiveDbName(dbName);
+    openOrFocusTab({
+      id: `struct::${conn.id}::${dbName}::${table.name}`,
+      kind: 'table-structure',
+      title: `${table.name} [结构]`,
+      connectionId: conn.id,
+      databaseName: dbName,
+      tableName: table.name,
+    });
+  };
+
+  const handleNewQuery = (conn?: DbConnection, dbName?: string, initialSql = '') => {
+    const cid = conn?.id ?? activeConnId ?? connections[0]?.id ?? '';
+    const db = dbName ?? (activeDbName || (cid ? databasesByConn[cid]?.[0]?.name ?? '' : ''));
+    const count = tabs.filter((t) => t.kind === 'sql').length + 1;
+    const id = `sql-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    openOrFocusTab({
+      id,
+      kind: 'sql',
+      title: db ? `查询 ${count} (${db})` : `查询 ${count}`,
+      connectionId: cid,
+      databaseName: db,
+      content: initialSql,
+      result: null,
+      error: '',
+      running: false,
+    });
+    if (cid && db && !objectsByKey[objKey(cid, db)]) {
+      const c = getConn(cid);
+      if (c) void fetchObjects(c, db, false);
+    }
+  };
+
+  const updateSqlTab = useCallback((tabId: string, patch: Partial<Extract<WorkbenchTab, { kind: 'sql' }>>) => {
+    setTabs((prev) =>
+      prev.map((t) => (t.id === tabId && t.kind === 'sql' ? { ...t, ...patch } : t)),
+    );
+  }, []);
+
+  const handleRunSql = useCallback(
+    async (tab: Extract<WorkbenchTab, { kind: 'sql' }>, rawSql: string) => {
+      const sql = rawSql.trim();
+      if (!sql) return;
+
+      if (!isTauriEnv()) {
+        updateSqlTab(tab.id, {
+          error: '',
+          running: false,
+          result: {
+            columns: ['id', 'username', 'department'],
+            rows: [
+              [1, 'alice', '基础架构'],
+              [2, 'bob', '数据平台'],
+            ],
+            affectedRows: 2,
+            executionMs: 1,
+            truncated: false,
+            statementType: 'SELECT',
+            message: '预览模式结果',
+          },
+        });
+        return;
+      }
+
+      const conn = getConn(tab.connectionId);
+      if (!conn) {
+        pushToast({ type: 'warning', title: '请在工具栏选择数据库连接' });
+        return;
+      }
+
+      setSortState(null);
+      updateSqlTab(tab.id, { running: true, error: '' });
+      beginTask();
+      try {
+        const risk = await api.assessSqlRisk(conn.id, sql);
+        if (risk.level === 'blocked') {
+          updateSqlTab(tab.id, { running: false, error: risk.reasons.join('；') });
+          pushToast({ type: 'error', title: '已阻止执行', detail: risk.reasons.join('；') });
+          return;
+        }
+        let confirmed = false;
+        if (risk.level === 'danger' || risk.level === 'warning') {
+          const ok = await confirm({
+            title: risk.level === 'danger' ? '高危 SQL 执行确认' : '生产/变更 SQL 确认',
+            message: `风险原因：\n${risk.reasons.map((r) => `• ${r}`).join('\n')}\n\n数据库：${tab.databaseName || '(未选库)'}\n${sql.slice(0, 320)}`,
+            danger: risk.level === 'danger' || conn.envTag === 'PROD',
+            confirmLabel: '确认执行',
+            requireText:
+              risk.requiresTargetConfirm && conn.envTag === 'PROD'
+                ? risk.suggestedTarget || 'CONFIRM'
+                : undefined,
+          });
+          if (!ok) {
+            updateSqlTab(tab.id, { running: false });
+            return;
+          }
+          confirmed = true;
+        }
+
+        const res = await api.executeSql(
+          conn.id,
+          tab.databaseName || null,
+          sql,
+          conn.defaultLimit || 1000,
+          confirmed,
+        );
+        const nextDb = res.activeDatabase || tab.databaseName;
+        updateSqlTab(tab.id, {
+          running: false,
+          result: res,
+          error: '',
+          databaseName: nextDb,
+        });
+        if (res.activeDatabase && res.activeDatabase !== tab.databaseName) {
+          void fetchObjects(conn, res.activeDatabase, false);
+        }
+        if (/^\s*(CREATE|ALTER|DROP|RENAME)\b/i.test(sql)) {
+          if (/\bDATABASE\b/i.test(sql)) void fetchDatabases(conn, false);
+          else if (nextDb) void fetchObjects(conn, nextDb, true);
+        }
+      } catch (e) {
+        updateSqlTab(tab.id, { running: false, error: String(e) });
+        pushToast({ type: 'error', title: 'SQL 执行失败', detail: String(e) });
+      } finally {
+        endTask();
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [connections, beginTask, confirm, endTask, fetchDatabases, fetchObjects, pushToast, updateSqlTab],
+  );
+
+  const handleSaveConn = async (form: Partial<DbConnection> & { password?: string }) => {
+    if (!form.name?.trim()) {
+      pushToast({ type: 'warning', title: '请输入连接名称' });
+      return;
+    }
+    try {
+      const defaultPort =
+        form.dbType === 'postgres' ? 5432 :
+        form.dbType === 'sqlserver' ? 1433 :
+        form.dbType === 'clickhouse' ? 8123 :
+        form.dbType === 'redis' ? 6379 :
+        form.dbType === 'mqtt' ? 1883 :
+        form.dbType === 'mongodb' ? 27017 :
+        form.dbType === 'kafka' ? 9092 : 3306;
+      const saved = await api.saveDbConnection({
+        id: form.id,
+        groupName: form.groupName || '默认分组',
+        name: form.name.trim(),
+        envTag: form.envTag || 'DEV',
+        dbType: form.dbType || 'mysql',
+        host: form.host || '127.0.0.1',
+        port: Number(form.port) || defaultPort,
+        databaseName: form.databaseName || '',
+        username: form.username || '',
+        password: form.password || undefined,
+        sslMode: form.sslMode || 'preferred',
+        readOnly: !!form.readOnly,
+        defaultLimit: Number(form.defaultLimit) || 1000,
+        sshServerId: form.sshServerId || '',
+      });
+      setConnModalState(null);
+      const list = await api.listDbConnections();
+      setConnections(list);
+      setActiveConnId(saved.id);
+      if (
+        saved.dbType === 'redis' ||
+        saved.dbType === 'mqtt' ||
+        saved.dbType === 'mongodb' ||
+        saved.dbType === 'kafka'
+      ) {
+        openOrFocusTab({
+          id: `${saved.dbType}::${saved.id}`,
+          kind: saved.dbType,
+          title: saved.name,
+          connectionId: saved.id,
+        });
+      } else {
+        await fetchDatabases(saved, true);
+      }
+      pushToast({ type: 'success', title: `已保存并加载「${saved.name}」` });
+    } catch (e) {
+      pushToast({ type: 'error', title: '保存连接失败', detail: String(e) });
+    }
+  };
+
+  const handleCreateDemo = async () => {
+    try {
+      const demo = await api.createDemoSqliteDb();
+      const list = await api.listDbConnections();
+      setConnections(list);
+      await fetchDatabases(demo, true);
+      await fetchObjects(demo, 'main', true);
+      handleOpenObjectsOverview(demo, 'main');
+      pushToast({ type: 'success', title: '示例 SQLite 库已就绪！', detail: '含 users / orders / server_nodes' });
+    } catch (e) {
+      pushToast({ type: 'error', title: '创建示例库失败', detail: String(e) });
+    }
+  };
+
+  const sqlTab = activeTab.kind === 'sql' ? activeTab : null;
+  const sqlConn = sqlTab ? getConn(sqlTab.connectionId) : null;
+  const sqlDialect: DbType = sqlConn?.dbType ?? 'mysql';
+  const sqlTables: TableMeta[] = useMemo(() => {
+    if (!isTauriEnv()) return PREVIEW_TABLES;
+    if (!sqlTab || !sqlTab.connectionId || !sqlTab.databaseName) return [];
+    const objs = objectsByKey[objKey(sqlTab.connectionId, sqlTab.databaseName)];
+    if (!objs) return [];
+    return [...objs.tables, ...objs.views];
+  }, [objectsByKey, sqlTab]);
+
+  // Sorted rows for SQL result grid
+  const sortedSqlRows = useMemo(() => {
+    const rows = sqlTab?.result?.rows ?? [];
+    if (!sortState) return rows;
+    return [...rows].sort((a, b) => {
+      const av = a[sortState.colIdx];
+      const bv = b[sortState.colIdx];
+      if (av === null && bv === null) return 0;
+      if (av === null) return 1;
+      if (bv === null) return -1;
+      if (typeof av === 'number' && typeof bv === 'number') return sortState.asc ? av - bv : bv - av;
+      return sortState.asc ? String(av).localeCompare(String(bv)) : String(bv).localeCompare(String(av));
+    });
+  }, [sqlTab?.result?.rows, sortState]);
+
+  const rowVirtualizer = useVirtualizer({
+    count: sortedSqlRows.length,
+    getScrollElement: () => resultScrollRef.current,
+    estimateSize: () => 30,
+    overscan: 16,
+  });
+
+  const startSplitDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const container = splitContainerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const onMove = (ev: MouseEvent) => {
+      const pct = ((ev.clientY - rect.top) / rect.height) * 100;
+      setSplitRatio(Math.max(22, Math.min(78, pct)));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const handleExportSqlResult = async (fmt: 'csv' | 'tsv' | 'json' | 'insert' | 'md') => {
+    setExportMenuOpen(false);
+    const res = sqlTab?.result;
+    if (!res || res.columns.length === 0) return;
+    const text =
+      fmt === 'csv'
+        ? exportRowsAsCsv(res.columns, res.rows)
+        : fmt === 'tsv'
+          ? exportRowsAsTsv(res.columns, res.rows)
+          : fmt === 'json'
+            ? exportRowsAsJson(res.columns, res.rows)
+            : fmt === 'insert'
+              ? exportRowsAsInsertSql('table_name', res.columns, res.rows)
+              : exportRowsAsMarkdown(res.columns, res.rows);
+    if (fmt === 'tsv' || fmt === 'md' || !isTauriEnv()) {
+      await copyToClipboard(text);
+      if (!isTauriEnv() && (fmt === 'csv' || fmt === 'json' || fmt === 'insert')) {
+        downloadTextFile(`query_result.${fmt === 'insert' ? 'sql' : fmt}`, text);
+      }
+      pushToast({ type: 'success', title: fmt === 'tsv' || fmt === 'md' ? '已复制到剪贴板' : '导出完成' });
+      return;
+    }
+    const ext = fmt === 'insert' ? 'sql' : fmt;
+    const path = await saveFileDialog({
+      defaultPath: `query_result.${ext}`,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    });
+    if (path) {
+      await api.exportQueryToFile(path, text);
+      pushToast({ type: 'success', title: '结果集已导出', detail: path });
+    }
+  };
+
+  return (
+    <div className="flex h-full w-full overflow-hidden">
+      {/* Navicat-Style Left Object Tree (collapsible for wide views) */}
+      {!treeCollapsed && (
+      <aside
+        className="flex w-[244px] shrink-0 flex-col overflow-hidden"
+        style={{ background: 'var(--bg-sidebar)', borderRight: '1px solid var(--border)' }}
+      >
+        <ObjectTree
+          connections={connections}
+          databasesByConn={databasesByConn}
+          objectsByKey={objectsByKey}
+          loadingKeys={loadingKeys}
+          expandedConns={expandedConns}
+          expandedDbs={expandedDbs}
+          expandedCats={expandedCats}
+          expandedTables={expandedTables}
+          activeConnId={activeConnId}
+          activeDbName={activeDbName}
+          isTauri={isTauriEnv()}
+          onToggleConn={handleToggleConn}
+          onToggleDb={handleToggleDb}
+          onToggleCat={(k) =>
+            setExpandedCats((prev) => {
+              const n = new Set(prev);
+              if (n.has(k)) n.delete(k);
+              else n.add(k);
+              return n;
+            })
+          }
+          onToggleTable={(k) =>
+            setExpandedTables((prev) => {
+              const n = new Set(prev);
+              if (n.has(k)) n.delete(k);
+              else n.add(k);
+              return n;
+            })
+          }
+          onSelectDb={(conn, dbName) => {
+            setActiveConnId(conn.id);
+            setActiveDbName(dbName);
+          }}
+          onSelectObjectsOverview={handleOpenObjectsOverview}
+          onOpenTableData={handleOpenTableData}
+          onOpenTableStructure={handleOpenTableStructure}
+          onOpenMiddleware={(conn) => {
+            setActiveConnId(conn.id);
+            setActiveDbName('');
+            if (
+              conn.dbType === 'redis' ||
+              conn.dbType === 'mqtt' ||
+              conn.dbType === 'mongodb' ||
+              conn.dbType === 'kafka'
+            ) {
+              openOrFocusTab({
+                id: `${conn.dbType}::${conn.id}`,
+                kind: conn.dbType,
+                title: conn.name,
+                connectionId: conn.id,
+              });
+            }
+          }}
+          onNewQuery={(conn, dbName, sql) => handleNewQuery(conn, dbName, sql)}
+          onNewConnection={() =>
+            setConnModalState({
+              groupName: '默认分组',
+              name: '',
+              envTag: 'DEV',
+              dbType: 'mysql',
+              host: '127.0.0.1',
+              port: 3306,
+              databaseName: '',
+              username: 'root',
+              password: '',
+              sslMode: 'preferred',
+              readOnly: false,
+              defaultLimit: 1000,
+              sshServerId: '',
+            })
+          }
+          onEditConnection={(conn) => setConnModalState({ ...conn, password: '' })}
+          onTestConnection={async (conn) => {
+            try {
+              const msg = await api.testDbConnection(conn.id);
+              pushToast({ type: 'success', title: msg });
+            } catch (e) {
+              pushToast({ type: 'error', title: '测试连接失败', detail: String(e) });
+            }
+          }}
+          onDeleteConnection={async (conn) => {
+            const ok = await confirm({
+              title: `删除连接「${conn.name}」`,
+              message: '仅删除本地连接配置与缓存元数据，不影响数据库本身。',
+              danger: true,
+              confirmLabel: '删除',
+            });
+            if (!ok) return;
+            await api.deleteDbConnection(conn.id);
+            const list = await api.listDbConnections();
+            setConnections(list);
+            if (activeConnId === conn.id) {
+              setActiveConnId('');
+              setActiveDbName('');
+            }
+          }}
+          onRefreshConn={(conn) => void fetchDatabases(conn, false)}
+          onRefreshDb={(conn, dbName) => void fetchObjects(conn, dbName, true)}
+          onCreateDatabase={(conn) => setCreateDbConn(conn)}
+          onCreateTable={(conn, dbName) =>
+            openOrFocusTab({
+              id: `create-tbl::${conn.id}::${dbName}::${Date.now()}`,
+              kind: 'table-structure',
+              title: `新建表 (${dbName})`,
+              connectionId: conn.id,
+              databaseName: dbName,
+              tableName: '',
+              isCreateMode: true,
+            })
+          }
+          onCopyTable={async (conn, dbName, table, withData) => {
+            const newName = window.prompt(`输入复制后的新表名（${withData ? '含数据' : '仅结构'}）：`, `${table.name}_copy`);
+            if (!newName?.trim()) return;
+            try {
+              await api.copyTable(conn.id, dbName, table.name, newName.trim(), withData);
+              pushToast({ type: 'success', title: `已复制为 ${newName.trim()}` });
+              void fetchObjects(conn, dbName, true);
+            } catch (e) {
+              pushToast({ type: 'error', title: '复制表失败', detail: String(e) });
+            }
+          }}
+          onRenameTable={async (conn, dbName, table) => {
+            const newName = window.prompt(`将表 ${table.name} 重命名为：`, table.name);
+            if (!newName?.trim() || newName.trim() === table.name) return;
+            try {
+              await api.renameTable(conn.id, dbName, table.name, newName.trim());
+              pushToast({ type: 'success', title: `已重命名为 ${newName.trim()}` });
+              void fetchObjects(conn, dbName, true);
+            } catch (e) {
+              pushToast({ type: 'error', title: '重命名表失败', detail: String(e) });
+            }
+          }}
+          onDropDatabase={async (conn, dbName) => {
+            const ok = await confirm({
+              title: `删除数据库「${dbName}」`,
+              message: `高危操作！将永久删除 ${conn.name} 上的整个数据库 ${dbName} 及其所有表和数据！`,
+              danger: true,
+              requireText: dbName,
+              confirmLabel: '永久删除',
+            });
+            if (!ok) return;
+            try {
+              await api.dropDatabase(conn.id, dbName);
+              pushToast({ type: 'success', title: `已删除数据库 ${dbName}` });
+              void fetchDatabases(conn, false);
+            } catch (e) {
+              pushToast({ type: 'error', title: '删除数据库失败', detail: String(e) });
+            }
+          }}
+          onTruncateTable={async (conn, dbName, table) => {
+            const ok = await confirm({
+              title: `清空表「${table.name}」`,
+              message: `将清空 ${dbName}.${table.name} 的全部记录，无法回滚。`,
+              danger: true,
+              requireText: conn.envTag === 'PROD' ? table.name : undefined,
+              confirmLabel: '清空表',
+            });
+            if (!ok) return;
+            try {
+              await api.tableDdlAction(conn.id, dbName, table.name, 'truncate', false);
+              pushToast({ type: 'success', title: `表 ${table.name} 已清空` });
+              void fetchObjects(conn, dbName, true);
+            } catch (e) {
+              pushToast({ type: 'error', title: '清空表失败', detail: String(e) });
+            }
+          }}
+          onDropTable={async (conn, dbName, table) => {
+            const ok = await confirm({
+              title: `删除${table.objectType === 'view' ? '视图' : '表'}「${table.name}」`,
+              message: `将永久删除 ${dbName}.${table.name} 及其结构和数据！`,
+              danger: true,
+              requireText: conn.envTag === 'PROD' ? table.name : undefined,
+              confirmLabel: '永久删除',
+            });
+            if (!ok) return;
+            try {
+              await api.tableDdlAction(conn.id, dbName, table.name, 'drop', table.objectType === 'view');
+              pushToast({ type: 'success', title: `已删除 ${table.name}` });
+              void fetchObjects(conn, dbName, true);
+            } catch (e) {
+              pushToast({ type: 'error', title: '删除失败', detail: String(e) });
+            }
+          }}
+          onCopyText={async (text, label) => {
+            await copyToClipboard(text);
+            pushToast({ type: 'success', title: label });
+          }}
+          onCreateDemo={() => void handleCreateDemo()}
+        />
+      </aside>
+      )}
+
+      {/* Main Navicat Multi-Tab Workspace */}
+      <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
+        {/* Tabs Bar */}
+        <div
+          className="flex items-center justify-between gap-1 px-2 pt-1.5 shrink-0"
+          style={{ background: 'var(--bg-sidebar)', borderBottom: '1px solid var(--border)' }}
+        >
+          <div className="flex items-center gap-1 overflow-x-auto min-w-0">
+            <button
+              onClick={() => setTreeCollapsed((v) => !v)}
+              className="mb-1 mr-0.5 flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--hover-bg)] cursor-pointer shrink-0"
+              style={{ color: treeCollapsed ? 'var(--accent)' : 'var(--text-secondary)' }}
+              title={treeCollapsed ? '展开对象浏览器' : '收起对象浏览器（增大工作区视野）'}
+            >
+              {treeCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+            </button>
+            {tabs.map((t) => {
+              const act = t.id === activeTabId;
+              const Icon =
+                t.kind === 'sql'
+                  ? FileCode2
+                  : t.kind === 'table-data'
+                    ? Table2
+                    : t.kind === 'table-structure'
+                      ? Wrench
+                      : t.kind === 'redis'
+                        ? KeyRound
+                        : t.kind === 'mqtt'
+                          ? Radio
+                          : t.kind === 'mongodb'
+                            ? Leaf
+                            : t.kind === 'kafka'
+                              ? Layers
+                              : LayoutGrid;
+              return (
+                <div
+                  key={t.id}
+                  onClick={() => setActiveTabId(t.id)}
+                  className="flex items-center gap-1.5 rounded-t-md px-3 py-1.5 text-[12px] cursor-pointer whitespace-nowrap transition"
+                  style={{
+                    background: act ? 'var(--bg-surface)' : 'transparent',
+                    color: act ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    border: act ? '1px solid var(--border)' : '1px solid transparent',
+                    borderBottomColor: act ? 'var(--bg-surface)' : 'transparent',
+                    marginBottom: -1,
+                  }}
+                >
+                  <Icon
+                    size={12}
+                    style={{
+                      color:
+                        act
+                          ? t.kind === 'table-data'
+                            ? '#34d399'
+                            : t.kind === 'table-structure'
+                              ? '#f59e0b'
+                              : 'var(--accent)'
+                          : 'inherit',
+                    }}
+                  />
+                  <span>{t.title}</span>
+                  {tabs.length > 1 && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(t.id);
+                      }}
+                      className="opacity-45 hover:opacity-100 cursor-pointer"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            <button
+              onClick={() => handleNewQuery()}
+              className="mb-1 flex h-6 w-6 items-center justify-center rounded hover:bg-[var(--hover-bg)] cursor-pointer shrink-0"
+              style={{ color: 'var(--text-secondary)' }}
+              title="新建 SQL 查询标签页"
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 pb-1 shrink-0">
+            <button
+              onClick={() => setSidePanel((p) => (p === 'history' ? 'none' : 'history'))}
+              className="flex items-center gap-1 rounded px-2 py-1 text-[11px] cursor-pointer"
+              style={{
+                background: sidePanel === 'history' ? 'var(--accent-soft)' : 'transparent',
+                color: sidePanel === 'history' ? 'var(--accent)' : 'var(--text-secondary)',
+              }}
+            >
+              <History size={12} /> 历史
+            </button>
+            <button
+              onClick={() => setSidePanel((p) => (p === 'favorites' ? 'none' : 'favorites'))}
+              className="flex items-center gap-1 rounded px-2 py-1 text-[11px] cursor-pointer"
+              style={{
+                background: sidePanel === 'favorites' ? 'var(--accent-soft)' : 'transparent',
+                color: sidePanel === 'favorites' ? 'var(--accent)' : 'var(--text-secondary)',
+              }}
+            >
+              <Bookmark size={12} /> 收藏
+            </button>
+          </div>
+        </div>
+
+        {/* Workspace Body + Optional Right Drawer */}
+        <div className="flex flex-1 min-h-0 overflow-hidden">
+          <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+            {/* Tab Kind 1: SQL Query Editor */}
+            {activeTab.kind === 'sql' && (
+              <>
+                {sqlConn?.envTag === 'PROD' && (
+                  <div className="flex items-center gap-2 bg-red-600/20 px-4 py-1 text-[11.5px] font-medium text-red-300 border-b border-red-500/35">
+                    <AlertTriangle size={13} />
+                    生产环境（PROD）— 高危写操作需要输入目标对象名确认
+                  </div>
+                )}
+
+                {/* SQL Toolbar with Connection + Database Selector */}
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 shrink-0"
+                  style={{ background: 'var(--bg-surface)', borderBottom: '1px solid var(--border)' }}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => void handleRunSql(activeTab, activeTab.content)}
+                      disabled={activeTab.running}
+                      className="btn-accent flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium cursor-pointer"
+                    >
+                      <Play size={12} fill="currentColor" />
+                      {activeTab.running ? '执行中...' : '运行'}
+                    </button>
+
+                    {/* Connection Selector */}
+                    <select
+                      value={activeTab.connectionId}
+                      onChange={(e) => {
+                        const cid = e.target.value;
+                        const c = getConn(cid);
+                        const dbs = databasesByConn[cid] ?? [];
+                        const nextDb = c?.databaseName || dbs.find((d) => !d.isSystem)?.name || '';
+                        updateSqlTab(activeTab.id, { connectionId: cid, databaseName: nextDb });
+                        if (c && !databasesByConn[cid]) void fetchDatabases(c, false);
+                      }}
+                      className="input-field max-w-[170px] px-2 py-1 text-[12px]"
+                    >
+                      <option value="">选择连接...</option>
+                      {connections
+                        .filter(
+                          (c) =>
+                            c.dbType !== 'redis' &&
+                            c.dbType !== 'mqtt' &&
+                            c.dbType !== 'mongodb' &&
+                            c.dbType !== 'kafka',
+                        )
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
+                        ))}
+                    </select>
+
+                    {/* Database Selector (prevents 1046 No database selected!) */}
+                    <select
+                      value={activeTab.databaseName}
+                      onChange={(e) => {
+                        const dbName = e.target.value;
+                        updateSqlTab(activeTab.id, { databaseName: dbName });
+                        if (sqlConn && dbName && !objectsByKey[objKey(sqlConn.id, dbName)]) {
+                          void fetchObjects(sqlConn, dbName, false);
+                        }
+                      }}
+                      className="input-field max-w-[180px] px-2 py-1 text-[12px] font-mono"
+                    >
+                      <option value="">(选择数据库)</option>
+                      {(databasesByConn[activeTab.connectionId] ?? []).map((d) => (
+                        <option key={d.name} value={d.name}>
+                          {d.name}{d.isSystem ? ' [系统]' : ''}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      onClick={() => {
+                        try {
+                          const lang =
+                            sqlDialect === 'mysql' ? 'mysql' :
+                            sqlDialect === 'postgres' ? 'postgresql' :
+                            sqlDialect === 'sqlite' ? 'sqlite' :
+                            sqlDialect === 'sqlserver' ? 'transactsql' : 'sql';
+                          updateSqlTab(activeTab.id, { content: formatSql(activeTab.content, { language: lang, tabWidth: 2 }) });
+                        } catch (e) {
+                          pushToast({ type: 'warning', title: '格式化失败', detail: String(e) });
+                        }
+                      }}
+                      className="btn-ghost flex items-center gap-1 px-2.5 py-1 text-[12px] cursor-pointer"
+                    >
+                      <Wand2 size={12} /> 格式化
+                    </button>
+                    <button
+                      onClick={() => void handleRunSql(activeTab, `EXPLAIN ${activeTab.content.replace(/;\s*$/, '')}`)}
+                      className="btn-ghost px-2 py-1 text-[12px] cursor-pointer"
+                    >
+                      EXPLAIN
+                    </button>
+                    {isTauriEnv() && (
+                      <button
+                        onClick={async () => {
+                          if (!activeTab.content.trim()) return;
+                          await api.saveSqlFavorite({
+                            name: `${activeTab.databaseName || 'SQL'} (${new Date().toLocaleTimeString('zh-CN', { hour12: false })})`,
+                            dbType: sqlDialect,
+                            sqlText: activeTab.content,
+                            description: sqlConn?.name ?? '',
+                          });
+                          setFavorites(await api.listSqlFavorites());
+                          pushToast({ type: 'success', title: '已收藏 SQL' });
+                        }}
+                        className="btn-ghost p-1.5 cursor-pointer"
+                        title="收藏当前 SQL"
+                      >
+                        <Bookmark size={13} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="hidden xl:flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                    <span><code className="kbd-chip">fr</code> → <code className="kbd-chip">FROM</code></span>
+                    <span><code className="kbd-chip">Tab</code> 补全</span>
+                    <span><code className="kbd-chip">Ctrl+Enter</code> 执行</span>
+                  </div>
+                </div>
+
+                {/* Editor + Results Split */}
+                <div ref={splitContainerRef} className="flex flex-1 flex-col min-h-0 overflow-hidden">
+                  <div style={{ height: `${splitRatio}%` }} className="min-h-[120px] overflow-hidden">
+                    <SqlCodeEditor
+                      value={activeTab.content}
+                      dialect={sqlDialect}
+                      tables={sqlTables}
+                      onChange={(val) => updateSqlTab(activeTab.id, { content: val })}
+                      onExecuteCurrent={(stmt) => void handleRunSql(activeTab, stmt)}
+                      onExecuteAll={(sql) => void handleRunSql(activeTab, sql)}
+                      onFormat={() => {
+                        try {
+                          const lang =
+                            sqlDialect === 'mysql' ? 'mysql' :
+                            sqlDialect === 'postgres' ? 'postgresql' :
+                            sqlDialect === 'sqlite' ? 'sqlite' :
+                            sqlDialect === 'sqlserver' ? 'transactsql' : 'sql';
+                          updateSqlTab(activeTab.id, { content: formatSql(activeTab.content, { language: lang, tabWidth: 2 }) });
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                    />
+                  </div>
+                  <div
+                    onMouseDown={startSplitDrag}
+                    className="h-1.5 shrink-0 cursor-row-resize hover:bg-[var(--accent)] transition"
+                    style={{ background: 'var(--border)' }}
+                  />
+                  <div className="flex flex-1 flex-col min-h-0 overflow-hidden" style={{ background: 'var(--bg-surface)' }}>
+                    <div
+                      className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11.5px] shrink-0"
+                      style={{ background: 'var(--bg-elevated)', borderBottom: '1px solid var(--border)' }}
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="font-semibold">查询结果</span>
+                        {activeTab.result && (
+                          <>
+                            <span className="flex items-center gap-1 font-mono text-emerald-400">
+                              <Clock size={11} /> {activeTab.result.executionMs} ms
+                            </span>
+                            <span style={{ color: 'var(--text-secondary)' }}>
+                              {activeTab.result.columns.length > 0
+                                ? `共 ${activeTab.result.rows.length} 行${activeTab.result.truncated ? '（已截断）' : ''}`
+                                : activeTab.result.message}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      {activeTab.result && activeTab.result.columns.length > 0 && (
+                        <div className="relative flex items-center gap-1">
+                          <button onClick={() => void handleExportSqlResult('tsv')} className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer">
+                            <Copy size={11} /> 复制
+                          </button>
+                          <button onClick={() => setExportMenuOpen((v) => !v)} className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer">
+                            <Download size={11} /> 导出
+                          </button>
+                          {exportMenuOpen && (
+                            <div
+                              className="absolute right-0 top-6 z-30 w-36 rounded-lg p-1 shadow-xl"
+                              style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-strong)' }}
+                            >
+                              {([['csv', '导出 CSV'], ['json', '导出 JSON'], ['insert', '导出 INSERT SQL'], ['md', '复制 Markdown']] as const).map(([f, l]) => (
+                                <button key={f} onClick={() => void handleExportSqlResult(f)} className="w-full rounded px-2.5 py-1.5 text-left text-[11.5px] hover:bg-[var(--hover-bg)] cursor-pointer">{l}</button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {activeTab.error ? (
+                      <div className="p-4 font-mono text-[12.5px] text-red-400 selectable whitespace-pre-wrap overflow-auto">
+                        {activeTab.error}
+                        {activeTab.error.includes('1046') && (
+                          <div className="mt-2 text-[12px] text-amber-300">
+                            提示：请在上方下拉框选择一个数据库，或在语句前加上 <code className="kbd-chip">USE 数据库名;</code>
+                          </div>
+                        )}
+                      </div>
+                    ) : !activeTab.result ? (
+                      <div className="flex flex-1 items-center justify-center text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
+                        选择数据库后点击「运行」或双击左侧表名直接浏览数据
+                      </div>
+                    ) : activeTab.result.columns.length === 0 ? (
+                      <div className="p-5 text-[13px] text-emerald-400">
+                        {activeTab.result.message}（影响行数：{activeTab.result.affectedRows}）
+                      </div>
+                    ) : (
+                      <div ref={resultScrollRef} className="flex-1 overflow-auto selectable">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th className="w-10 text-center opacity-55">#</th>
+                              {activeTab.result.columns.map((col, idx) => (
+                                <th
+                                  key={col + idx}
+                                  onClick={() => setSortState((p) => (p?.colIdx === idx ? { colIdx: idx, asc: !p.asc } : { colIdx: idx, asc: true }))}
+                                  className="cursor-pointer hover:text-[var(--accent)] font-mono"
+                                >
+                                  {col} {sortState?.colIdx === idx ? (sortState.asc ? '↑' : '↓') : ''}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rowVirtualizer.getVirtualItems().length > 0 && (
+                              <tr style={{ height: rowVirtualizer.getVirtualItems()[0].start }}>
+                                <td colSpan={activeTab.result.columns.length + 1} style={{ padding: 0, border: 0 }} />
+                              </tr>
+                            )}
+                            {rowVirtualizer.getVirtualItems().map((vRow) => {
+                              const row = sortedSqlRows[vRow.index];
+                              return (
+                                <tr key={vRow.index} style={{ height: 30 }}>
+                                  <td className="text-center text-[11px] font-mono opacity-45">{vRow.index + 1}</td>
+                                  {row.map((val, ci) => (
+                                    <td
+                                      key={ci}
+                                      onDoubleClick={() => setCellPreview({ col: activeTab.result!.columns[ci], val: cellToString(val) })}
+                                      className="max-w-[260px] truncate font-mono text-[12px]"
+                                      style={{ color: val === null ? 'var(--text-muted)' : 'var(--text-primary)' }}
+                                    >
+                                      {val === null ? <em>NULL</em> : cellToString(val)}
+                                    </td>
+                                  ))}
+                                </tr>
+                              );
+                            })}
+                            {rowVirtualizer.getVirtualItems().length > 0 && (
+                              <tr style={{ height: rowVirtualizer.getTotalSize() - rowVirtualizer.getVirtualItems()[rowVirtualizer.getVirtualItems().length - 1].end }}>
+                                <td colSpan={activeTab.result.columns.length + 1} style={{ padding: 0, border: 0 }} />
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Tab Kind 2: Navicat Table Data View */}
+            {activeTab.kind === 'table-data' && (() => {
+              const c = getConn(activeTab.connectionId);
+              if (!c) return null;
+              return (
+                <TableDataView
+                  connection={c}
+                  databaseName={activeTab.databaseName}
+                  tableName={activeTab.tableName}
+                  isView={activeTab.isView}
+                  onOpenStructure={() =>
+                    openOrFocusTab({
+                      id: `struct::${c.id}::${activeTab.databaseName}::${activeTab.tableName}`,
+                      kind: 'table-structure',
+                      title: `${activeTab.tableName} [结构]`,
+                      connectionId: c.id,
+                      databaseName: activeTab.databaseName,
+                      tableName: activeTab.tableName,
+                    })
+                  }
+                />
+              );
+            })()}
+
+            {/* Tab Kind 3: Navicat Table Structure / Design View */}
+            {activeTab.kind === 'table-structure' && (() => {
+              const c = getConn(activeTab.connectionId);
+              if (!c) return null;
+              return (
+                <TableStructureView
+                  connection={c}
+                  databaseName={activeTab.databaseName}
+                  tableName={activeTab.tableName}
+                  isCreateMode={activeTab.isCreateMode}
+                  onOpenData={
+                    activeTab.isCreateMode
+                      ? undefined
+                      : () =>
+                          openOrFocusTab({
+                            id: `data::${c.id}::${activeTab.databaseName}::${activeTab.tableName}`,
+                            kind: 'table-data',
+                            title: activeTab.tableName,
+                            connectionId: c.id,
+                            databaseName: activeTab.databaseName,
+                            tableName: activeTab.tableName,
+                            isView: false,
+                          })
+                  }
+                  onOpenSql={(ddl) => handleNewQuery(c, activeTab.databaseName, ddl)}
+                  onSchemaChanged={(createdName) => {
+                    void fetchObjects(c, activeTab.databaseName, true);
+                    if (createdName) {
+                      closeTab(activeTab.id);
+                      openOrFocusTab({
+                        id: `struct::${c.id}::${activeTab.databaseName}::${createdName}`,
+                        kind: 'table-structure',
+                        title: `${createdName} [结构]`,
+                        connectionId: c.id,
+                        databaseName: activeTab.databaseName,
+                        tableName: createdName,
+                      });
+                    }
+                  }}
+                />
+              );
+            })()}
+
+            {/* Tab Kind 4: Navicat Objects Overview Grid */}
+            {activeTab.kind === 'redis' && (() => {
+              const c = getConn(activeTab.connectionId);
+              return c ? <RedisWorkbench connection={c} /> : null;
+            })()}
+
+            {activeTab.kind === 'mqtt' && (() => {
+              const c = getConn(activeTab.connectionId);
+              return c ? <MqttWorkbench connection={c} /> : null;
+            })()}
+
+            {activeTab.kind === 'mongodb' && (() => {
+              const c = getConn(activeTab.connectionId);
+              return c ? <MongoWorkbench connection={c} /> : null;
+            })()}
+
+            {activeTab.kind === 'kafka' && (() => {
+              const c = getConn(activeTab.connectionId);
+              return c ? <KafkaWorkbench connection={c} /> : null;
+            })()}
+
+            {activeTab.kind === 'objects' && (() => {
+              const c = getConn(activeTab.connectionId);
+              const objs = objectsByKey[objKey(activeTab.connectionId, activeTab.databaseName)];
+              if (!c) return null;
+              return (
+                <div className="flex flex-1 flex-col min-h-0 overflow-hidden" style={{ background: 'var(--bg-surface)' }}>
+                  <div className="flex items-center justify-between px-4 py-2.5 shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
+                    <div className="flex items-center gap-2">
+                      <Database size={16} style={{ color: 'var(--accent)' }} />
+                      <span className="font-mono font-semibold text-[14px]">{activeTab.databaseName}</span>
+                      <EnvBadge env={c.envTag} />
+                      <span className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                        {objs ? `${objs.tables.length} 张表 · ${objs.views.length} 个视图 · ${objs.routines.length} 个函数` : '加载中...'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button onClick={() => handleNewQuery(c, activeTab.databaseName)} className="btn-accent flex items-center gap-1 px-3 py-1 text-[12px] cursor-pointer">
+                        <FileCode2 size={12} /> 新建查询
+                      </button>
+                      <button onClick={() => void fetchObjects(c, activeTab.databaseName, true)} className="btn-ghost p-1.5 cursor-pointer">
+                        <RefreshCw size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex-1 overflow-auto">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>对象名</th>
+                          <th>类型</th>
+                          <th>引擎</th>
+                          <th>估计行数</th>
+                          <th>字段数</th>
+                          <th>注释</th>
+                          <th className="text-right">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {[...(objs?.tables ?? []), ...(objs?.views ?? [])].map((t) => (
+                          <tr key={t.name} onDoubleClick={() => handleOpenTableData(c, activeTab.databaseName, t)}>
+                            <td className="font-mono font-semibold cursor-pointer hover:text-[var(--accent)]" onClick={() => handleOpenTableData(c, activeTab.databaseName, t)}>
+                              {t.name}
+                            </td>
+                            <td>
+                              <span className="rounded px-1.5 py-0.5 text-[10.5px]" style={{ background: t.objectType === 'view' ? 'rgba(56,189,248,0.14)' : 'rgba(16,185,129,0.14)', color: t.objectType === 'view' ? '#38bdf8' : '#34d399' }}>
+                                {t.objectType === 'view' ? 'VIEW' : 'TABLE'}
+                              </span>
+                            </td>
+                            <td className="text-[11.5px] opacity-75">{t.engine || '-'}</td>
+                            <td className="font-mono text-[11.5px]">{t.rowEstimate ?? '-'}</td>
+                            <td className="font-mono text-[11.5px]">{t.columns.length}</td>
+                            <td className="text-[11.5px] max-w-[260px] truncate" style={{ color: 'var(--text-secondary)' }}>{t.comment || '-'}</td>
+                            <td className="text-right">
+                              <div className="inline-flex gap-1">
+                                <button onClick={() => handleOpenTableData(c, activeTab.databaseName, t)} className="btn-ghost px-2 py-0.5 text-[11px] cursor-pointer">数据</button>
+                                <button onClick={() => handleOpenTableStructure(c, activeTab.databaseName, t)} className="btn-ghost px-2 py-0.5 text-[11px] cursor-pointer">结构</button>
+                                <button
+                                  onClick={() =>
+                                    handleNewQuery(c, activeTab.databaseName, `SELECT *\nFROM ${t.name}\nLIMIT 100;`)
+                                  }
+                                  className="btn-ghost px-2 py-0.5 text-[11px] cursor-pointer"
+                                >
+                                  查询
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Optional Right History / Favorites Drawer */}
+          {sidePanel !== 'none' && (
+            <aside
+              className="w-64 shrink-0 overflow-y-auto p-2.5 space-y-2"
+              style={{ background: 'var(--bg-sidebar)', borderLeft: '1px solid var(--border)' }}
+            >
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[12px] font-semibold">
+                  {sidePanel === 'history' ? 'SQL 执行历史' : 'SQL 收藏'}
+                </span>
+                <button onClick={() => setSidePanel('none')} className="opacity-60 hover:opacity-100 cursor-pointer"><X size={13} /></button>
+              </div>
+              {sidePanel === 'history' ? (
+                historyItems.map((h) => (
+                  <button
+                    key={h.id}
+                    onClick={() => handleNewQuery(getConn(h.connectionId) ?? undefined, h.databaseName, h.sqlText)}
+                    className="w-full rounded-md p-2 text-left transition hover:border-[var(--accent)] cursor-pointer"
+                    style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}
+                  >
+                    <div className="font-mono text-[11px] line-clamp-2 break-all">{h.sqlText}</div>
+                    <div className="mt-1 flex justify-between text-[10px]" style={{ color: 'var(--text-secondary)' }}>
+                      <span style={{ color: h.status === 'ok' ? '#34d399' : '#f87171' }}>
+                        {h.status === 'ok' ? `${h.rowCount} 行 · ${h.durationMs}ms` : '错误'}
+                      </span>
+                      <span>{formatTimeShort(h.executedAt)}</span>
+                    </div>
+                  </button>
+                ))
+              ) : (
+                favorites.map((fav) => (
+                  <div key={fav.id} className="rounded-md p-2" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
+                    <div className="flex items-center justify-between gap-1">
+                      <button
+                        onClick={() => handleNewQuery(undefined, activeDbName, fav.sqlText)}
+                        className="text-[12px] font-medium truncate flex-1 text-left hover:underline cursor-pointer"
+                      >
+                        {fav.name}
+                      </button>
+                      <button
+                        onClick={async () => {
+                          await api.deleteSqlFavorite(fav.id);
+                          setFavorites(await api.listSqlFavorites());
+                        }}
+                        className="text-red-400 opacity-60 hover:opacity-100 cursor-pointer"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                    <div className="mt-1 font-mono text-[10.5px] line-clamp-2 opacity-70">{fav.sqlText}</div>
+                  </div>
+                ))
+              )}
+            </aside>
+          )}
+        </div>
+      </div>
+
+      {/* Modals */}
+      {connModalState && (
+        <ConnectionModal
+          initial={connModalState}
+          servers={servers}
+          onClose={() => setConnModalState(null)}
+          onSave={handleSaveConn}
+        />
+      )}
+
+      {createDbConn && (
+        <CreateDbModal
+          dbType={createDbConn.dbType}
+          onClose={() => setCreateDbConn(null)}
+          onSubmit={async (name, charset, collation) => {
+            try {
+              await api.createDatabase(createDbConn.id, name, charset, collation);
+              pushToast({ type: 'success', title: `数据库 ${name} 创建成功` });
+              setCreateDbConn(null);
+              void fetchDatabases(createDbConn, false);
+            } catch (e) {
+              pushToast({ type: 'error', title: '创建数据库失败', detail: String(e) });
+            }
+          }}
+        />
+      )}
+
+      {cellPreview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'rgba(0,0,0,0.58)' }}
+          onClick={() => setCellPreview(null)}
+        >
+          <div
+            className="w-full max-w-lg p-4 shadow-2xl"
+            style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-lg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-2">
+              <span className="font-mono text-[13px] font-semibold">{cellPreview.col}</span>
+              <button onClick={() => setCellPreview(null)} className="cursor-pointer"><X size={15} /></button>
+            </div>
+            <pre className="max-h-80 overflow-auto rounded-md p-3 font-mono text-[12px] selectable whitespace-pre-wrap break-all" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
+              {(() => {
+                try {
+                  return JSON.stringify(JSON.parse(cellPreview.val), null, 2);
+                } catch {
+                  return cellPreview.val;
+                }
+              })()}
+            </pre>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

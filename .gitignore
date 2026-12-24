@@ -1,18 +1,30 @@
-# Build and Release Folders
-bin-debug/
-bin-release/
-[Oo]bj/
-[Bb]in/
+# Dependencies & Frontend build
+node_modules/
+dist/
+dist-ssr/
 
-# Other files and folders
-.settings/
+# Rust & Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/
 
-# Executables
-*.swf
-*.air
-*.ipa
-*.apk
+# Local env, logs, and temp databases
+*.local
+*.log
+*.db
+*.db-wal
+*.db-shm
+*.bak*
+.env
+.env.*
 
-# Project files, i.e. `.project`, `.actionScriptProperties` and `.flexProperties`
-# should NOT be excluded as they contain compiler settings and other important
-# information for Eclipse / Flash Builder.
+# Release binaries copied locally
+release-dist/
+
+# Local planning docs
+WinOps_Toolbox_开发计划*.md
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

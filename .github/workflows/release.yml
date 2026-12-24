@@ -1,0 +1,78 @@
+name: Build and Release Windows App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run frontend unit tests
+        run: npm test
+
+      - name: Run Rust unit tests
+        run: cargo test --lib --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri Windows release & NSIS installer
+        run: npm run tauri:build
+
+      - name: Stage release executables
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          New-Item -ItemType Directory -Force -Path release-dist | Out-Null
+          Copy-Item "src-tauri/target/release/winops-toolbox.exe" "release-dist/WinOpsToolbox-$tag-portable-x64.exe" -Force
+          Copy-Item "src-tauri/target/release/bundle/nsis/*.exe" "release-dist/" -Force
+          Get-ChildItem release-dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: WinOps Toolbox ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ## 下载说明
+
+            - **安装版（推荐）**：`WinOps Toolbox_*_x64-setup.exe`（NSIS 安装器，支持简体中文 / English）
+            - **免安装便携版**：`WinOpsToolbox-*-portable-x64.exe`（双击即用；在同级目录放一个空文件 `.portable` 即可将配置与 SQLite 数据保存在本地 `./data/`）
+
+            ## 主要功能
+            - 本机运维：系统监控、进程管理、Windows 服务管理（修复中文乱码）、端口占用
+            - 数据库与中间件：MySQL / PostgreSQL / SQL Server / SQLite / ClickHouse / MongoDB / Redis（支持 TLS）/ Kafka / MQTT
+            - 远程运维：SSH 终端（兼容 JumpServer `keyboard-interactive`）与 SFTP 在线编辑
+            - Docker 管理与网络诊断
+            - 开发工具箱：JSON/SQL 格式化、Base64/URL/JWT、时间戳、UUID、正则测试、API 请求（支持 URL↔Params 同步与 cURL 自动解析）
+            - 自定义深浅色主题与 `Ctrl+K` 命令面板
+          files: release-dist/*

@@ -302,7 +302,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({
 
                 {/* Level 2: Databases */}
                 {isConnOpen && (
-                  <div className="ml-3.5 pl-1.5 border-l" style={{ borderColor: 'var(--border)' }}>
+                  <div className="ml-2.5 pl-1 border-l" style={{ borderColor: 'var(--border)' }}>
                     {isConnLoading && allDbs.length === 0 ? (
                       <div className="px-2 py-1 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                         正在加载数据库列表...
@@ -379,7 +379,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({
 
                             {/* Level 3: Categories */}
                             {isDbOpen && objs && (
-                              <div className="ml-3.5 pl-1.5 border-l" style={{ borderColor: 'var(--border)' }}>
+                              <div className="ml-2.5 pl-1 border-l" style={{ borderColor: 'var(--border)' }}>
                                 {/* Tables Category */}
                                 {(() => {
                                   const ck = catKey(conn.id, db.name, 'tables');
@@ -400,7 +400,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({
                                         <span className="font-mono text-[10px] opacity-60">{tables.length}</span>
                                       </div>
                                       {isOpen && (
-                                        <div className="ml-3 pl-1.5 border-l" style={{ borderColor: 'var(--border)' }}>
+                                        <div className="ml-2 pl-1 border-l" style={{ borderColor: 'var(--border)' }}>
                                           {tables.map((t) => {
                                             const tk = tblKey(conn.id, db.name, t.name);
                                             const tOpen = expandedTables.has(tk);
@@ -416,7 +416,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({
                                                       table: t,
                                                     })
                                                   }
-                                                  className="group flex items-center gap-1 rounded px-1.5 py-0.5 cursor-pointer hover:bg-[var(--hover-bg)]"
+                                                  className="group flex items-center gap-1 rounded px-1 py-0.5 cursor-pointer hover:bg-[var(--hover-bg)]"
                                                   title={`${t.name}${t.comment ? ` · ${t.comment}` : ''}\n双击打开表数据，右键更多操作`}
                                                 >
                                                   <button
@@ -492,7 +492,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({
                                         <span className="font-mono text-[10px] opacity-60">{views.length}</span>
                                       </div>
                                       {isOpen && (
-                                        <div className="ml-3 pl-1.5 border-l" style={{ borderColor: 'var(--border)' }}>
+                                        <div className="ml-2 pl-1 border-l" style={{ borderColor: 'var(--border)' }}>
                                           {views.map((v) => (
                                             <div
                                               key={v.name}
@@ -529,7 +529,7 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({
                                         <span className="font-mono text-[10px] opacity-60">{routines.length}</span>
                                       </div>
                                       {isOpen && (
-                                        <div className="ml-3 pl-1.5 border-l" style={{ borderColor: 'var(--border)' }}>
+                                        <div className="ml-2 pl-1 border-l" style={{ borderColor: 'var(--border)' }}>
                                           {routines.map((r) => (
                                             <div
                                               key={`${r.routineType}:${r.name}`}

@@ -10,8 +10,8 @@
 
 前往本仓库 **[Releases](https://github.com/wlbcold/WinOpsToolbox/releases)** 页面下载最新版本：
 
-- **安装版（推荐）**：`WinOps Toolbox_1.0.1_x64-setup.exe`（NSIS 安装器，支持简体中文 / English，仅当前用户安装）
-- **免安装单文件版**：`WinOpsToolbox-v1.0.1-portable-x64.exe`（双击即用）
+- **安装版（推荐）**：`WinOps Toolbox_1.0.2_x64-setup.exe`（NSIS 安装器，支持简体中文 / English，仅当前用户安装）
+- **免安装单文件版**：`WinOpsToolbox-v1.0.2-portable-x64.exe`（双击即用）
 
 > **便携模式**：在 `.exe` 同级目录创建一个名为 `.portable` 的空文件，应用数据（SQLite、日志、备份）会自动保存到同级 `./data/` 目录；默认保存在 `%APPDATA%\WinOpsToolbox\`。
 >
@@ -101,7 +101,7 @@ npm run tauri:build
 
 打包完成后产物位于：
 - `src-tauri/target/release/winops-toolbox.exe`
-- `src-tauri/target/release/bundle/nsis/WinOps Toolbox_1.0.1_x64-setup.exe`
+- `src-tauri/target/release/bundle/nsis/WinOps Toolbox_1.0.2_x64-setup.exe`
 
 ---
 

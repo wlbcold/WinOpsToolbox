@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { EnvBadge } from '@/components/Common';
+import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle';
 import { api, isTauriEnv } from '@/lib/ipc';
 import { copyToClipboard } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
@@ -36,6 +37,7 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
   const [pattern, setPattern] = useState('*');
   const [keys, setKeys] = useState<RedisKeySummary[]>([]);
   const [loadingKeys, setLoadingKeys] = useState(false);
+  const keyListResize = useResizableWidth('winops_redis_keys_width_v1', 260, 180, 620, 'left');
 
   const [selectedKey, setSelectedKey] = useState('');
   const [detail, setDetail] = useState<RedisKeyDetail | null>(null);
@@ -236,7 +238,7 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
       {/* Main Split */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Key List */}
-        <aside className="flex w-72 shrink-0 flex-col min-h-0" style={{ background: 'var(--bg-sidebar)', borderRight: '1px solid var(--border)' }}>
+        <aside className="flex shrink-0 flex-col min-h-0" style={{ width: keyListResize.width, background: 'var(--bg-sidebar)' }}>
           <div className="flex items-center gap-1.5 p-2" style={{ borderBottom: '1px solid var(--border)' }}>
             <div className="relative flex-1">
               <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 opacity-50" />
@@ -285,6 +287,11 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
             已加载 {keys.length} 个键（SCAN 安全上限 300）
           </div>
         </aside>
+        <ResizeHandle
+          onMouseDown={keyListResize.onMouseDown}
+          onDoubleClick={keyListResize.reset}
+          title="左右拖拽调整 Redis Key 列表宽度（双击恢复默认）"
+        />
 
         {/* Key Value Inspector & Optional Console */}
         <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">

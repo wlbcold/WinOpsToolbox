@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { EnvBadge } from '@/components/Common';
+import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle';
 import { api, isTauriEnv } from '@/lib/ipc';
 import {
   cellToString,
@@ -183,6 +184,8 @@ export const DatabasePage: React.FC = () => {
   const [createDbConn, setCreateDbConn] = useState<DbConnection | null>(null);
   const [cellPreview, setCellPreview] = useState<{ col: string; val: string } | null>(null);
   const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const treeResize = useResizableWidth('winops_db_tree_width_v1', 264, 180, 680, 'left');
+  const historyResize = useResizableWidth('winops_db_history_width_v1', 260, 190, 560, 'right');
   const [splitRatio, setSplitRatio] = useState(50);
   const [sortState, setSortState] = useState<{ colIdx: number; asc: boolean } | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -677,11 +680,12 @@ export const DatabasePage: React.FC = () => {
 
   return (
     <div className="flex h-full w-full overflow-hidden">
-      {/* Navicat-Style Left Object Tree (collapsible for wide views) */}
+      {/* Navicat-Style Left Object Tree (collapsible & horizontally resizable) */}
       {!treeCollapsed && (
+      <>
       <aside
-        className="flex w-[244px] shrink-0 flex-col overflow-hidden"
-        style={{ background: 'var(--bg-sidebar)', borderRight: '1px solid var(--border)' }}
+        className="flex shrink-0 flex-col overflow-hidden"
+        style={{ width: treeResize.width, background: 'var(--bg-sidebar)' }}
       >
         <ObjectTree
           connections={connections}
@@ -874,6 +878,12 @@ export const DatabasePage: React.FC = () => {
           onCreateDemo={() => void handleCreateDemo()}
         />
       </aside>
+      <ResizeHandle
+        onMouseDown={treeResize.onMouseDown}
+        onDoubleClick={treeResize.reset}
+        title="左右拖拽调整对象浏览器宽度（双击恢复默认）"
+      />
+      </>
       )}
 
       {/* Main Navicat Multi-Tab Workspace */}
@@ -1420,10 +1430,16 @@ export const DatabasePage: React.FC = () => {
 
           {/* Optional Right History / Favorites Drawer */}
           {sidePanel !== 'none' && (
-            <aside
-              className="w-64 shrink-0 overflow-y-auto p-2.5 space-y-2"
-              style={{ background: 'var(--bg-sidebar)', borderLeft: '1px solid var(--border)' }}
-            >
+            <>
+              <ResizeHandle
+                onMouseDown={historyResize.onMouseDown}
+                onDoubleClick={historyResize.reset}
+                title="左右拖拽调整历史/收藏栏宽度（双击恢复默认）"
+              />
+              <aside
+                className="shrink-0 overflow-y-auto p-2.5 space-y-2"
+                style={{ width: historyResize.width, background: 'var(--bg-sidebar)' }}
+              >
               <div className="flex items-center justify-between px-1">
                 <span className="text-[12px] font-semibold">
                   {sidePanel === 'history' ? 'SQL 执行历史' : 'SQL 收藏'}
@@ -1471,7 +1487,8 @@ export const DatabasePage: React.FC = () => {
                   </div>
                 ))
               )}
-            </aside>
+              </aside>
+            </>
           )}
         </div>
       </div>

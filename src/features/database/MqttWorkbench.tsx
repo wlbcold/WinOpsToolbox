@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { EnvBadge } from '@/components/Common';
+import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle';
 import { api, isTauriEnv } from '@/lib/ipc';
 import { formatBytes } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
@@ -34,6 +35,7 @@ export const MqttWorkbench: React.FC<MqttWorkbenchProps> = ({ connection }) => {
   const [subs, setSubs] = useState<SubItem[]>([]);
   const [subTopic, setSubTopic] = useState('#');
   const [subQos, setSubQos] = useState(0);
+  const subListResize = useResizableWidth('winops_mqtt_subs_width_v1', 260, 180, 540, 'left');
 
   const [messages, setMessages] = useState<MqttMessageEvent[]>([]);
   const [selectedMsgIdx, setSelectedMsgIdx] = useState<number | null>(null);
@@ -173,7 +175,7 @@ export const MqttWorkbench: React.FC<MqttWorkbenchProps> = ({ connection }) => {
       {/* Main Split */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Left Subscriptions */}
-        <aside className="flex w-72 shrink-0 flex-col min-h-0" style={{ background: 'var(--bg-sidebar)', borderRight: '1px solid var(--border)' }}>
+        <aside className="flex shrink-0 flex-col min-h-0" style={{ width: subListResize.width, background: 'var(--bg-sidebar)' }}>
           <div className="p-2.5 space-y-2" style={{ borderBottom: '1px solid var(--border)' }}>
             <div className="text-[12px] font-semibold">订阅 Topic</div>
             <input
@@ -219,6 +221,11 @@ export const MqttWorkbench: React.FC<MqttWorkbenchProps> = ({ connection }) => {
             )}
           </div>
         </aside>
+        <ResizeHandle
+          onMouseDown={subListResize.onMouseDown}
+          onDoubleClick={subListResize.reset}
+          title="左右拖拽调整订阅列表宽度（双击恢复默认）"
+        />
 
         {/* Right: Message Stream + Inspector + Publisher */}
         <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">

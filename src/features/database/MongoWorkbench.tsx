@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { EnvBadge } from '@/components/Common';
+import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle';
 import { api, isTauriEnv } from '@/lib/ipc';
 import { copyToClipboard, formatBytes } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
@@ -29,6 +30,7 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
   const [collections, setCollections] = useState<MongoCollectionInfo[]>([]);
   const [activeColl, setActiveColl] = useState('');
   const [loading, setLoading] = useState(false);
+  const collListResize = useResizableWidth('winops_mongo_colls_width_v1', 220, 160, 520, 'left');
 
   const [filterJson, setFilterJson] = useState('{}');
   const [sortJson, setSortJson] = useState('{"_id": -1}');
@@ -274,7 +276,7 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
       {/* Main Split */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Collections Sidebar */}
-        <aside className="flex w-60 shrink-0 flex-col min-h-0" style={{ background: 'var(--bg-sidebar)', borderRight: '1px solid var(--border)' }}>
+        <aside className="flex shrink-0 flex-col min-h-0" style={{ width: collListResize.width, background: 'var(--bg-sidebar)' }}>
           <div className="px-3 py-2 text-[11.5px] font-semibold" style={{ borderBottom: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
             集合列表 ({collections.length})
           </div>
@@ -312,6 +314,11 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
             )}
           </div>
         </aside>
+        <ResizeHandle
+          onMouseDown={collListResize.onMouseDown}
+          onDoubleClick={collListResize.reset}
+          title="左右拖拽调整集合列表宽度（双击恢复默认）"
+        />
 
         {/* Docs Workspace */}
         <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">

@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, isTauriEnv } from '@/lib/ipc';
+import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle';
 import { copyToClipboard, formatBytes } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
 import type { HttpFullResponse } from '@/lib/types';
@@ -90,6 +91,7 @@ export const ApiClientTool: React.FC = () => {
 
   const [curlModalOpen, setCurlModalOpen] = useState(false);
   const [curlDraft, setCurlDraft] = useState('');
+  const apiListResize = useResizableWidth('winops_api_list_width_v1', 216, 150, 460, 'left');
 
   const handleUrlChange = (nextUrl: string) => {
     setUrl(nextUrl);
@@ -214,9 +216,9 @@ export const ApiClientTool: React.FC = () => {
   const activeHeaderCount = headers.filter((h) => h.enabled && h.key.trim()).length;
 
   return (
-    <div className="flex h-full min-h-0 gap-3 overflow-hidden">
+    <div className="flex h-full min-h-0 gap-1.5 overflow-hidden">
       {/* Left Saved Requests */}
-      <aside className="hidden md:flex w-56 shrink-0 flex-col rounded-lg overflow-hidden" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
+      <aside className="hidden md:flex shrink-0 flex-col rounded-lg overflow-hidden" style={{ width: apiListResize.width, background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
         <div className="flex items-center justify-between px-3 py-2 text-[12px] font-semibold" style={{ background: 'var(--bg-elevated)', borderBottom: '1px solid var(--border)' }}>
           <span>收藏 / 历史 ({savedList.length})</span>
           <button onClick={handleSave} className="cursor-pointer opacity-75 hover:opacity-100" title="保存当前请求"><Bookmark size={13} /></button>
@@ -260,6 +262,13 @@ export const ApiClientTool: React.FC = () => {
           )}
         </div>
       </aside>
+      <ResizeHandle
+        onMouseDown={apiListResize.onMouseDown}
+        onDoubleClick={apiListResize.reset}
+        className="hidden md:flex"
+        showLine={false}
+        title="左右拖拽调整收藏列表宽度（双击恢复默认）"
+      />
 
       {/* Main Request / Response */}
       <div className="flex flex-1 flex-col min-w-0 min-h-0 gap-3">

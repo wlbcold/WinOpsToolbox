@@ -7577,7 +7577,7 @@ dependencies = [
 
 [[package]]
 name = "winops-toolbox"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "chrono",

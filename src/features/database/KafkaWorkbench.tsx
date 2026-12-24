@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { EnvBadge } from '@/components/Common';
+import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle';
 import { api, isTauriEnv } from '@/lib/ipc';
 import { copyToClipboard, formatBytes } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
@@ -77,6 +78,7 @@ export const KafkaWorkbench: React.FC<KafkaWorkbenchProps> = ({ connection }) =>
 
   // Layout controls to prevent crowding
   const [topicSidebarOpen, setTopicSidebarOpen] = useState(true);
+  const topicResize = useResizableWidth('winops_kafka_topics_width_v1', 200, 150, 500, 'left');
   const [splitLayout, setSplitLayout] = useState<'vertical' | 'horizontal'>('vertical');
   const [splitPct, setSplitPct] = useState(46);
   const [jsonMode, setJsonMode] = useState<'compact' | 'expanded' | 'raw'>('compact');
@@ -332,9 +334,10 @@ export const KafkaWorkbench: React.FC<KafkaWorkbenchProps> = ({ connection }) =>
 
       {/* Main Split */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Topic Sidebar (collapsible & compact w-48) */}
+        {/* Topic Sidebar (collapsible & resizable) */}
         {topicSidebarOpen && (
-          <aside className="flex w-48 shrink-0 flex-col min-h-0" style={{ background: 'var(--bg-sidebar)', borderRight: '1px solid var(--border)' }}>
+          <>
+          <aside className="flex shrink-0 flex-col min-h-0" style={{ width: topicResize.width, background: 'var(--bg-sidebar)' }}>
             <div className="p-2" style={{ borderBottom: '1px solid var(--border)' }}>
               <input
                 value={filter}
@@ -379,6 +382,12 @@ export const KafkaWorkbench: React.FC<KafkaWorkbenchProps> = ({ connection }) =>
               rskafka · TCP / TLS
             </div>
           </aside>
+          <ResizeHandle
+            onMouseDown={topicResize.onMouseDown}
+            onDoubleClick={topicResize.reset}
+            title="左右拖拽调整 Topic 列表宽度（双击恢复默认）"
+          />
+          </>
         )}
 
         {/* Topic Workspace */}

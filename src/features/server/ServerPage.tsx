@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { EmptyState, EnvBadge } from '@/components/Common';
+import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle';
 import { api, isTauriEnv } from '@/lib/ipc';
 import { useAppStore } from '@/store/useAppStore';
 import type {
@@ -48,6 +49,7 @@ export const ServerPage: React.FC = () => {
   const [sideTab, setSideTab] = useState<'sessions' | 'commands' | 'hosts'>('sessions');
   const [search, setSearch] = useState('');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const sshListResize = useResizableWidth('winops_ssh_list_width_v1', 264, 190, 520, 'left');
 
   const [selectedServerId, setSelectedServerId] = useState('');
   const [sessions, setSessions] = useState<{ id: string; server: ServerProfile }[]>([]);
@@ -235,8 +237,8 @@ export const ServerPage: React.FC = () => {
     <div className="flex h-full w-full overflow-hidden">
       {/* Xshell-style Session Manager Sidebar */}
       <aside
-        className="flex w-[280px] shrink-0 flex-col overflow-hidden"
-        style={{ background: 'var(--bg-sidebar)', borderRight: '1px solid var(--border)' }}
+        className="flex shrink-0 flex-col overflow-hidden"
+        style={{ width: sshListResize.width, background: 'var(--bg-sidebar)' }}
       >
         {/* Header */}
         <div className="flex items-center justify-between px-3 py-2.5 shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
@@ -508,6 +510,11 @@ export const ServerPage: React.FC = () => {
           </div>
         )}
       </aside>
+      <ResizeHandle
+        onMouseDown={sshListResize.onMouseDown}
+        onDoubleClick={sshListResize.reset}
+        title="左右拖拽调整会话列表宽度（双击恢复默认）"
+      />
 
       {/* Main Xshell / FinalShell Workspace */}
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">

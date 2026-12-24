@@ -20,6 +20,7 @@ import {
   isLikelyCurl,
   parseCurlCommand,
   splitUrlAndParams,
+  utf8ToBase64,
 } from './utils';
 
 interface KvRow {
@@ -145,13 +146,16 @@ export const ApiClientTool: React.FC = () => {
   const buildFinalUrl = () => url.trim();
 
   const buildFinalHeaders = (): [string, string][] => {
+    const hasCustomAuth =
+      (authType === 'bearer' && !!authToken.trim()) ||
+      (authType === 'basic' && !!(authUser || authPass));
     const list: [string, string][] = headers
-      .filter((h) => h.enabled && h.key.trim())
+      .filter((h) => h.enabled && h.key.trim() && !(hasCustomAuth && h.key.trim().toLowerCase() === 'authorization'))
       .map((h) => [h.key.trim(), h.value]);
     if (authType === 'bearer' && authToken.trim()) {
       list.push(['Authorization', `Bearer ${authToken.trim()}`]);
     } else if (authType === 'basic' && (authUser || authPass)) {
-      list.push(['Authorization', `Basic ${btoa(`${authUser}:${authPass}`)}`]);
+      list.push(['Authorization', `Basic ${utf8ToBase64(`${authUser}:${authPass}`)}`]);
     }
     return list;
   };

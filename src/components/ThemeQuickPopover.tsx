@@ -27,8 +27,8 @@ export const ThemeQuickPopover: React.FC = () => {
         title="快速切换界面配色"
       >
         <span
-          className="h-3 w-3 rounded-full border border-white/25 shadow-sm"
-          style={{ background: theme.colors.accent }}
+          className="h-3 w-3 rounded-full shadow-sm"
+          style={{ background: theme.colors.accent, border: '1px solid var(--border-strong)' }}
         />
         <Palette size={13} />
       </button>
@@ -89,12 +89,18 @@ export const ThemeQuickPopover: React.FC = () => {
                 >
                   <div className="flex items-center gap-0.5">
                     <span
-                      className="h-3.5 w-3.5 rounded-sm border border-black/15"
-                      style={{ background: preset.colors.bgApp }}
+                      className="h-3.5 w-3.5 rounded-sm"
+                      style={{
+                        background: preset.colors.bgApp,
+                        border: `1px solid ${preset.mode === 'light' ? 'rgba(15,23,42,0.22)' : 'rgba(255,255,255,0.22)'}`,
+                      }}
                     />
                     <span
-                      className="h-3.5 w-3.5 rounded-sm border border-black/15"
-                      style={{ background: preset.colors.accent }}
+                      className="h-3.5 w-3.5 rounded-sm"
+                      style={{
+                        background: preset.colors.accent,
+                        border: `1px solid ${preset.mode === 'light' ? 'rgba(15,23,42,0.22)' : 'rgba(255,255,255,0.22)'}`,
+                      }}
                     />
                   </div>
                   <span

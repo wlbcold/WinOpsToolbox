@@ -77,11 +77,16 @@ export const CommandPalette: React.FC = () => {
       id: `theme-${p.id}`,
       group: '一键切换配色',
       label: `应用主题：${p.name}`,
-      hint: p.subtitle,
+      hint: `${p.mode === 'light' ? '浅色' : '深色'} · ${p.subtitle}`,
       icon: (
         <span
-          className="inline-block h-3.5 w-3.5 rounded-full border border-white/25"
-          style={{ background: p.colors.accent }}
+          className="inline-block h-4 w-4 rounded-full shrink-0"
+          style={{
+            background: `linear-gradient(135deg, ${p.colors.bgApp} 48%, ${p.colors.accent} 48%)`,
+            border: `1px solid ${p.mode === 'light' ? 'rgba(15,23,42,0.32)' : 'rgba(255,255,255,0.32)'}`,
+            boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.08)',
+          }}
+          title={`${p.name}（底色 ${p.colors.bgApp} / 强调色 ${p.colors.accent}）`}
         />
       ),
       run: () => {
@@ -173,13 +178,13 @@ export const CommandPalette: React.FC = () => {
                     color: 'var(--text-primary)',
                   }}
                 >
-                  <span style={{ color: isSel ? 'var(--accent)' : 'var(--text-secondary)' }}>
+                  <span className="flex w-4 shrink-0 items-center justify-center" style={{ color: isSel ? 'var(--accent)' : 'var(--text-secondary)' }}>
                     {item.icon}
                   </span>
                   <div className="flex-1 min-w-0">
                     <div className="text-[13px] font-medium truncate">{item.label}</div>
                   </div>
-                  <span className="text-[11px] truncate max-w-[160px]" style={{ color: 'var(--text-secondary)' }}>
+                  <span className="text-[11px] truncate max-w-[210px]" style={{ color: 'var(--text-secondary)' }}>
                     {item.hint}
                   </span>
                 </button>

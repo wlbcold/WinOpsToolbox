@@ -68,6 +68,8 @@ pub struct AppState {
     pub monitor: Mutex<SysMonitorState>,
     pub ssh_sessions: Mutex<HashMap<String, SshSessionHandle>>,
     pub mqtt_sessions: Mutex<HashMap<String, MqttSessionHandle>>,
+    pub tunnels: crate::modules::tunnel::TunnelManager,
+    pub minimize_to_tray: std::sync::atomic::AtomicBool,
 }
 
 pub fn resolve_app_paths() -> anyhow::Result<AppPathsInfo> {

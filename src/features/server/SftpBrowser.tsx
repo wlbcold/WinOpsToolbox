@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import {
   ArrowUp,
@@ -34,8 +35,12 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
   const [filter, setFilter] = useState('');
   const [entries, setEntries] = useState<SftpEntry[]>([]);
   const [loading, setLoading] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [editingFile, setEditingFile] = useState<{ path: string; name: string; content: string; saving: boolean } | null>(null);
   const [ctx, setCtx] = useState<{ x: number; y: number; entry: SftpEntry } | null>(null);
+  const dropZoneRef = useRef<HTMLDivElement>(null);
+  const pathRef = useRef('/');
+  pathRef.current = path;
 
   useEffect(() => {
     const close = () => setCtx(null);
@@ -64,6 +69,59 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
   useEffect(() => {
     void loadDir('/');
   }, [server.id, loadDir]);
+
+  // Tauri 2 native file drag-and-drop upload
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let unlisten: (() => void) | undefined;
+    const isInsideZone = (pos?: { x: number; y: number }) => {
+      const el = dropZoneRef.current;
+      if (!el || !pos) return true;
+      const dpr = window.devicePixelRatio || 1;
+      const rect = el.getBoundingClientRect();
+      const x = pos.x / dpr;
+      const y = pos.y / dpr;
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    };
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === 'enter' || payload.type === 'over') {
+          setIsDragOver(isInsideZone(payload.position));
+        } else if (payload.type === 'leave') {
+          setIsDragOver(false);
+        } else if (payload.type === 'drop') {
+          const hit = isInsideZone(payload.position);
+          setIsDragOver(false);
+          if (!hit || !payload.paths.length) return;
+          void (async () => {
+            const targetDir = pathRef.current;
+            let okCount = 0;
+            for (const local of payload.paths) {
+              const fileName = local.split(/[\\/]/).pop() || 'upload.bin';
+              const remote = targetDir === '/' ? `/${fileName}` : `${targetDir.replace(/\/$/, '')}/${fileName}`;
+              try {
+                await api.sftpUpload(server.id, local, remote);
+                okCount += 1;
+              } catch (e) {
+                pushToast({ type: 'error', title: `上传 ${fileName} 失败`, detail: String(e) });
+              }
+            }
+            if (okCount > 0) {
+              pushToast({ type: 'success', title: `拖拽上传完成（${okCount}/${payload.paths.length} 个文件）`, detail: targetDir });
+              void loadDir(targetDir);
+            }
+          })();
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [server.id, loadDir, pushToast]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -151,7 +209,24 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
   };
 
   return (
-    <div className="flex h-full flex-col min-h-0 overflow-hidden" style={{ background: 'var(--bg-surface)' }}>
+    <div
+      ref={dropZoneRef}
+      className="relative flex h-full flex-col min-h-0 overflow-hidden"
+      style={{ background: 'var(--bg-surface)' }}
+    >
+      {isDragOver && (
+        <div
+          className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-lg border-2 border-dashed text-[14px] font-semibold"
+          style={{
+            background: 'rgba(15, 23, 42, 0.72)',
+            borderColor: 'var(--accent)',
+            color: 'var(--accent)',
+            backdropFilter: 'blur(2px)',
+          }}
+        >
+          松开鼠标将文件上传至：{path}
+        </div>
+      )}
       {/* Path & Actions Bar */}
       <div
         className={`flex flex-wrap items-center gap-1.5 px-3 ${compact ? 'py-1.5' : 'py-2'} shrink-0`}

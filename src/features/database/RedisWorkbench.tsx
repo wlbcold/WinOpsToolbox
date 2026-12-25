@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  BarChart3,
   Check,
   Clock,
   Copy,
   KeyRound,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   Search,
@@ -14,9 +17,25 @@ import {
 import { EnvBadge } from '@/components/Common';
 import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle';
 import { api, isTauriEnv } from '@/lib/ipc';
-import { copyToClipboard } from '@/lib/format';
+import { copyToClipboard, formatBytes } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
-import type { DbConnection, RedisDbInfo, RedisKeyDetail, RedisKeySummary } from '@/lib/types';
+import type { DbConnection, RedisBigKeyItem, RedisDbInfo, RedisKeyDetail, RedisKeySummary } from '@/lib/types';
+
+function formatJsonCompactRedis(value: unknown, indent = 0): string {
+  const pad = '  '.repeat(indent);
+  const childPad = '  '.repeat(indent + 1);
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    if (value.every((v) => v === null || typeof v !== 'object')) {
+      return `[${value.map((v) => JSON.stringify(v)).join(', ')}]`;
+    }
+    return `[\n${value.map((v) => `${childPad}${formatJsonCompactRedis(v, indent + 1)}`).join(',\n')}\n${pad}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length === 0) return '{}';
+  return `{\n${entries.map(([k, v]) => `${childPad}${JSON.stringify(k)}: ${formatJsonCompactRedis(v, indent + 1)}`).join(',\n')}\n${pad}}`;
+}
 
 interface RedisWorkbenchProps {
   connection: DbConnection;
@@ -37,6 +56,7 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
   const [pattern, setPattern] = useState('*');
   const [keys, setKeys] = useState<RedisKeySummary[]>([]);
   const [loadingKeys, setLoadingKeys] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const keyListResize = useResizableWidth('winops_redis_keys_width_v1', 260, 180, 620, 'left');
 
   const [selectedKey, setSelectedKey] = useState('');
@@ -60,6 +80,18 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
   const [showConsole, setShowConsole] = useState(false);
   const [cmdInput, setCmdInput] = useState('');
   const [cmdLogs, setCmdLogs] = useState<{ cmd: string; out: string; isErr?: boolean }[]>([]);
+
+  // Batch delete by prefix modal
+  const [batchDelOpen, setBatchDelOpen] = useState(false);
+  const [batchPattern, setBatchPattern] = useState('');
+  const [batchPreview, setBatchPreview] = useState<string[] | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  // Big key scan modal
+  const [bigKeyOpen, setBigKeyOpen] = useState(false);
+  const [bigKeyPattern, setBigKeyPattern] = useState('*');
+  const [bigKeys, setBigKeys] = useState<RedisBigKeyItem[]>([]);
+  const [bigKeyBusy, setBigKeyBusy] = useState(false);
 
   const loadDbsAndKeys = useCallback(
     async (targetDb = dbIndex, pat = pattern) => {
@@ -191,6 +223,14 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
       {/* Header Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 shrink-0" style={{ background: 'var(--bg-elevated)', borderBottom: '1px solid var(--border)' }}>
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setSidebarOpen((v) => !v)}
+            className="btn-ghost p-1 cursor-pointer shrink-0"
+            title={sidebarOpen ? '收起 Key 列表' : '展开 Key 列表'}
+            style={{ color: !sidebarOpen ? 'var(--accent)' : undefined }}
+          >
+            {sidebarOpen ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
+          </button>
           <KeyRound size={14} className="text-rose-400" />
           <span className="text-[13px] font-semibold">{connection.name}</span>
           <span className="font-mono text-[11px] opacity-65">{connection.host}:{connection.port}</span>
@@ -218,10 +258,33 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
         </div>
         <div className="flex items-center gap-1.5">
           {!connection.readOnly && (
-            <button onClick={() => setNewKeyOpen(true)} className="btn-accent flex items-center gap-1 px-2.5 py-1 text-[11.5px] cursor-pointer">
-              <Plus size={12} /> 新建 Key
-            </button>
+            <>
+              <button onClick={() => setNewKeyOpen(true)} className="btn-accent flex items-center gap-1 px-2.5 py-1 text-[11.5px] cursor-pointer">
+                <Plus size={12} /> 新建 Key
+              </button>
+              <button
+                onClick={() => {
+                  setBatchPattern(pattern !== '*' ? pattern : '');
+                  setBatchPreview(null);
+                  setBatchDelOpen(true);
+                }}
+                className="btn-ghost flex items-center gap-1 px-2.5 py-1 text-[11.5px] text-red-400 cursor-pointer"
+                title="按前缀批量删除 Key（强制先预览后删除）"
+              >
+                <Trash2 size={12} /> 批量删
+              </button>
+            </>
           )}
+          <button
+            onClick={() => {
+              setBigKeyPattern(pattern || '*');
+              setBigKeyOpen(true);
+            }}
+            className="btn-ghost flex items-center gap-1 px-2.5 py-1 text-[11.5px] cursor-pointer"
+            title="MEMORY USAGE 大 Key 内存分析"
+          >
+            <BarChart3 size={12} /> 大 Key
+          </button>
           <button
             onClick={() => setShowConsole((v) => !v)}
             className="btn-ghost flex items-center gap-1 px-2.5 py-1 text-[11.5px] cursor-pointer"
@@ -238,6 +301,8 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
       {/* Main Split */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Key List */}
+        {sidebarOpen && (
+        <>
         <aside className="flex shrink-0 flex-col min-h-0" style={{ width: keyListResize.width, background: 'var(--bg-sidebar)' }}>
           <div className="flex items-center gap-1.5 p-2" style={{ borderBottom: '1px solid var(--border)' }}>
             <div className="relative flex-1">
@@ -292,6 +357,8 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
           onDoubleClick={keyListResize.reset}
           title="左右拖拽调整 Redis Key 列表宽度（双击恢复默认）"
         />
+        </>
+        )}
 
         {/* Key Value Inspector & Optional Console */}
         <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
@@ -340,6 +407,18 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
                       <button
                         onClick={() => {
                           try {
+                            setStringDraft(formatJsonCompactRedis(JSON.parse(stringDraft)));
+                          } catch {
+                            pushToast({ type: 'warning', title: '当前值不是合法 JSON' });
+                          }
+                        }}
+                        className="btn-ghost px-3 py-1 text-[12px] cursor-pointer"
+                      >
+                        紧凑 JSON
+                      </button>
+                      <button
+                        onClick={() => {
+                          try {
                             setStringDraft(JSON.stringify(JSON.parse(stringDraft), null, 2));
                           } catch {
                             pushToast({ type: 'warning', title: '当前值不是合法 JSON' });
@@ -347,7 +426,7 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
                         }}
                         className="btn-ghost px-3 py-1 text-[12px] cursor-pointer"
                       >
-                        JSON 格式化
+                        展开 JSON
                       </button>
                       {!connection.readOnly && (
                         <button onClick={() => void handleSaveString()} className="btn-accent flex items-center gap-1 px-3.5 py-1 text-[12px] cursor-pointer">
@@ -532,6 +611,170 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={() => setNewKeyOpen(false)} className="btn-ghost px-3 py-1.5 text-[12px] cursor-pointer">取消</button>
               <button onClick={() => void handleCreateKey()} className="btn-accent px-4 py-1.5 text-[12px] cursor-pointer">创建</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Delete by Prefix Modal (dry-run preview first) */}
+      {batchDelOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.62)' }} onClick={() => setBatchDelOpen(false)}>
+          <div className="w-full max-w-lg p-5 shadow-2xl" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-lg)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-[14.5px] font-semibold text-red-400">按前缀批量删除 Key (db{dbIndex})</h3>
+              <button onClick={() => setBatchDelOpen(false)} className="cursor-pointer"><X size={15} /></button>
+            </div>
+            <p className="text-[11.5px] mb-2.5" style={{ color: 'var(--text-secondary)' }}>
+              禁止使用裸通配符 <code className="kbd-chip">*</code>，必须先执行「预览匹配」确认目标清单后再使用非阻塞 <code className="kbd-chip">UNLINK</code> 删除。
+            </p>
+            <div className="flex gap-2 mb-3">
+              <input
+                value={batchPattern}
+                onChange={(e) => { setBatchPattern(e.target.value); setBatchPreview(null); }}
+                placeholder="例如：cache:session:*"
+                className="input-field flex-1 px-3 py-1.5 font-mono text-[12px]"
+              />
+              <button
+                disabled={batchBusy || !batchPattern.trim()}
+                onClick={async () => {
+                  setBatchBusy(true);
+                  try {
+                    const matched = await api.redisBatchDeletePrefix(connection.id, dbIndex, batchPattern.trim(), true);
+                    setBatchPreview(matched);
+                  } catch (e) {
+                    pushToast({ type: 'error', title: '预览匹配失败', detail: String(e) });
+                  } finally {
+                    setBatchBusy(false);
+                  }
+                }}
+                className="btn-ghost px-3 py-1.5 text-[12px] cursor-pointer disabled:opacity-45"
+              >
+                预览匹配
+              </button>
+            </div>
+            {batchPreview && (
+              <div className="rounded-md p-2.5 mb-3 text-[11.5px] max-h-56 overflow-auto font-mono" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
+                <div className="mb-1.5 font-sans font-semibold">
+                  共匹配 {batchPreview.length} 个 Key{batchPreview.length === 0 ? '（无需删除）' : '：'}
+                </div>
+                {batchPreview.slice(0, 120).map((k) => (
+                  <div key={k} className="truncate opacity-85">{k}</div>
+                ))}
+                {batchPreview.length > 120 && <div className="opacity-55 mt-1">...其余 {batchPreview.length - 120} 个未展开</div>}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setBatchDelOpen(false)} className="btn-ghost px-3 py-1.5 text-[12px] cursor-pointer">取消</button>
+              <button
+                disabled={batchBusy || !batchPreview || batchPreview.length === 0}
+                onClick={async () => {
+                  const ok = await confirm({
+                    title: '确认批量 UNLINK 删除',
+                    message: `即将从 db${dbIndex} 删除匹配「${batchPattern.trim()}」的 ${batchPreview?.length ?? 0} 个 Key！`,
+                    danger: true,
+                    requireText: connection.envTag === 'PROD' ? batchPattern.trim() : undefined,
+                    confirmLabel: '确认删除',
+                  });
+                  if (!ok) return;
+                  setBatchBusy(true);
+                  try {
+                    const deleted = await api.redisBatchDeletePrefix(connection.id, dbIndex, batchPattern.trim(), false);
+                    pushToast({ type: 'success', title: `已批量删除 ${deleted.length} 个 Key` });
+                    setBatchDelOpen(false);
+                    setBatchPreview(null);
+                    void loadDbsAndKeys(dbIndex, pattern);
+                  } catch (e) {
+                    pushToast({ type: 'error', title: '批量删除失败', detail: String(e) });
+                  } finally {
+                    setBatchBusy(false);
+                  }
+                }}
+                className="rounded-md bg-red-600 px-4 py-1.5 text-[12px] font-medium text-white cursor-pointer disabled:opacity-40"
+              >
+                执行 UNLINK 删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Big Key Memory Analysis Modal */}
+      {bigKeyOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.62)' }} onClick={() => setBigKeyOpen(false)}>
+          <div className="flex max-h-[82vh] w-full max-w-3xl flex-col p-5 shadow-2xl" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-lg)' }} onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-3 shrink-0">
+              <h3 className="text-[14.5px] font-semibold">大 Key 内存分析 (db{dbIndex} · MEMORY USAGE)</h3>
+              <button onClick={() => setBigKeyOpen(false)} className="cursor-pointer"><X size={15} /></button>
+            </div>
+            <div className="flex gap-2 mb-3 shrink-0">
+              <input
+                value={bigKeyPattern}
+                onChange={(e) => setBigKeyPattern(e.target.value)}
+                placeholder="SCAN 模式，如 *"
+                className="input-field flex-1 px-3 py-1.5 font-mono text-[12px]"
+              />
+              <button
+                disabled={bigKeyBusy}
+                onClick={async () => {
+                  setBigKeyBusy(true);
+                  try {
+                    const list = await api.redisScanBigKeys(connection.id, dbIndex, bigKeyPattern.trim() || '*', 150);
+                    setBigKeys(list);
+                  } catch (e) {
+                    pushToast({ type: 'error', title: '大 Key 扫描失败', detail: String(e) });
+                  } finally {
+                    setBigKeyBusy(false);
+                  }
+                }}
+                className="btn-accent flex items-center gap-1 px-4 py-1.5 text-[12px] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={bigKeyBusy ? 'animate-spin' : ''} /> 开始扫描
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-auto rounded-md border" style={{ borderColor: 'var(--border)' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Key（点击定位）</th>
+                    <th className="w-20">类型</th>
+                    <th className="w-24">TTL</th>
+                    <th className="w-28 text-right">内存占用</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bigKeys.map((item) => (
+                    <tr
+                      key={item.key}
+                      onClick={() => {
+                        setBigKeyOpen(false);
+                        void loadKey(item.key);
+                      }}
+                      className="cursor-pointer"
+                    >
+                      <td className="font-mono text-[11.5px] max-w-[340px] truncate" title={item.key}>{item.key}</td>
+                      <td>
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[9.5px] font-mono uppercase"
+                          style={{ background: `${TYPE_COLOR[item.keyType] ?? '#94a3b8'}22`, color: TYPE_COLOR[item.keyType] ?? '#94a3b8' }}
+                        >
+                          {item.keyType}
+                        </span>
+                      </td>
+                      <td className="font-mono text-[11.5px] opacity-75">{item.ttl < 0 ? '永久' : `${item.ttl}s`}</td>
+                      <td className="font-mono text-[11.5px] text-right font-semibold" style={{ color: 'var(--accent)' }}>
+                        {formatBytes(item.bytes)}
+                      </td>
+                    </tr>
+                  ))}
+                  {!bigKeyBusy && bigKeys.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="py-8 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                        点击「开始扫描」采样最多 150 个 Key 的内存占用（按降序排列）
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

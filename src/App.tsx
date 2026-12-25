@@ -7,6 +7,7 @@ import { DatabasePage } from '@/features/database/DatabasePage';
 import { DevToolsPage } from '@/features/devtools/DevToolsPage';
 import { DockerPage } from '@/features/docker/DockerPage';
 import { NetworkPage } from '@/features/network/NetworkPage';
+import { OpsToolsPage } from '@/features/ops/OpsToolsPage';
 import { ServerPage } from '@/features/server/ServerPage';
 import { SettingsPage } from '@/features/settings/SettingsPage';
 import {
@@ -130,6 +131,8 @@ export function App() {
         return <DockerPage />;
       case 'network':
         return <NetworkPage />;
+      case 'ops-tools':
+        return <OpsToolsPage />;
       case 'devtools':
         return <DevToolsPage />;
       case 'settings':

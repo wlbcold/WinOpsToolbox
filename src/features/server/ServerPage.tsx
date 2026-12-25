@@ -3,6 +3,7 @@ import {
   Activity,
   ChevronDown,
   ChevronRight,
+  Columns2,
   CopyPlus,
   Edit3,
   Fingerprint,
@@ -10,8 +11,10 @@ import {
   FolderOpen,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Search,
+  Send,
   Server,
   Terminal,
   Trash2,
@@ -54,6 +57,10 @@ export const ServerPage: React.FC = () => {
   const [selectedServerId, setSelectedServerId] = useState('');
   const [sessions, setSessions] = useState<{ id: string; server: ServerProfile }[]>([]);
   const [activeSessionId, setActiveSessionId] = useState('');
+  const [splitPaneMode, setSplitPaneMode] = useState(false);
+  const [secondarySessionId, setSecondarySessionId] = useState('');
+  const [broadcastOpen, setBroadcastOpen] = useState(false);
+  const [broadcastCmd, setBroadcastCmd] = useState('');
   const [fullSftpMode, setFullSftpMode] = useState(false);
 
   // FinalShell-style integrated panels
@@ -155,6 +162,7 @@ export const ServerPage: React.FC = () => {
         keyPath: form.keyPath || '',
         password: form.password || undefined,
         notes: form.notes || '',
+        jumpServerId: form.jumpServerId || '',
       });
       setModalState(null);
       await loadAll();
@@ -197,6 +205,19 @@ export const ServerPage: React.FC = () => {
       return;
     }
     void api.sshSendInput(activeSessionId, `${command}\n`).catch(() => {});
+  };
+
+  const handleBroadcastSend = async () => {
+    const cmd = broadcastCmd;
+    if (!cmd.trim() || sessions.length === 0) return;
+    setBroadcastCmd('');
+    const results = await Promise.allSettled(
+      sessions.map((s) => api.sshSendInput(s.id, `${cmd}\n`)),
+    );
+    const failCount = results.filter((r) => r.status === 'rejected').length;
+    if (failCount > 0) {
+      pushToast({ type: 'warning', title: `广播已发送（${failCount} 个会话写入失败）` });
+    }
   };
 
   const refreshStats = useCallback(async () => {
@@ -575,6 +596,55 @@ export const ServerPage: React.FC = () => {
               </button>
             )}
           </div>
+          {!fullSftpMode && sessions.length > 0 && (
+            <div className="flex items-center gap-1 pb-1 shrink-0">
+              {splitPaneMode && sessions.length >= 2 && (
+                <select
+                  value={secondarySessionId || sessions.find((s) => s.id !== activeSessionId)?.id || ''}
+                  onChange={(e) => setSecondarySessionId(e.target.value)}
+                  className="input-field px-1.5 py-0.5 text-[11px] max-w-[130px]"
+                  title="选择右侧分屏会话"
+                >
+                  {sessions
+                    .filter((s) => s.id !== activeSessionId)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        右: {s.server.name}
+                      </option>
+                    ))}
+                </select>
+              )}
+              <button
+                onClick={() => {
+                  const next = !splitPaneMode;
+                  setSplitPaneMode(next);
+                  if (next && sessions.length >= 2) {
+                    const other = sessions.find((s) => s.id !== activeSessionId);
+                    if (other) setSecondarySessionId(other.id);
+                  }
+                }}
+                className="btn-ghost flex items-center gap-1 px-2 py-1 text-[11px] cursor-pointer whitespace-nowrap"
+                style={{
+                  color: splitPaneMode ? 'var(--accent)' : undefined,
+                  borderColor: splitPaneMode ? 'var(--accent)' : undefined,
+                }}
+                title="左右双分屏查看两个终端"
+              >
+                <Columns2 size={12} /> 分屏
+              </button>
+              <button
+                onClick={() => setBroadcastOpen((v) => !v)}
+                className="btn-ghost flex items-center gap-1 px-2 py-1 text-[11px] cursor-pointer whitespace-nowrap"
+                style={{
+                  color: broadcastOpen ? '#fbbf24' : undefined,
+                  borderColor: broadcastOpen ? '#f59e0b' : undefined,
+                }}
+                title="向所有已打开终端同时广播命令"
+              >
+                <Radio size={12} /> 广播 ({sessions.length})
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Workspace Content */}
@@ -616,22 +686,65 @@ export const ServerPage: React.FC = () => {
               </div>
             )}
 
-            {/* Terminal Pane(s) */}
-            <div className="relative flex-1 min-h-[180px] overflow-hidden">
-              {sessions.map((s) => (
-                <div key={s.id} className={s.id === activeSessionId ? 'h-full w-full' : 'hidden'}>
-                  <SshTerminalPane
-                    sessionId={s.id}
-                    server={servers.find((x) => x.id === s.server.id) ?? s.server}
-                    showSftp={showBottomSftp}
-                    showStats={showStatsBar}
-                    onToggleSftp={() => setShowBottomSftp((v) => !v)}
-                    onToggleStats={() => setShowStatsBar((v) => !v)}
-                    onEditServer={() => setModalState({ ...(servers.find((x) => x.id === s.server.id) ?? s.server), password: '' })}
-                  />
+            {/* Terminal Pane(s) — supports side-by-side 2-pane split view */}
+            {(() => {
+              const effRightId =
+                splitPaneMode && sessions.length >= 2
+                  ? (sessions.some((s) => s.id === secondarySessionId && s.id !== activeSessionId)
+                      ? secondarySessionId
+                      : sessions.find((s) => s.id !== activeSessionId)?.id ?? '')
+                  : '';
+              const isSplit = Boolean(effRightId);
+              return (
+                <div className={isSplit ? 'relative flex-1 min-h-[180px] grid grid-cols-2 gap-px overflow-hidden' : 'relative flex-1 min-h-[180px] overflow-hidden'} style={isSplit ? { background: 'var(--border)' } : undefined}>
+                  {sessions.map((s) => {
+                    const visible = s.id === activeSessionId || s.id === effRightId;
+                    return (
+                      <div key={s.id} className={visible ? 'h-full w-full min-w-0 min-h-0 overflow-hidden' : 'hidden'}>
+                        <SshTerminalPane
+                          sessionId={s.id}
+                          server={servers.find((x) => x.id === s.server.id) ?? s.server}
+                          showSftp={showBottomSftp}
+                          showStats={showStatsBar}
+                          onToggleSftp={() => setShowBottomSftp((v) => !v)}
+                          onToggleStats={() => setShowStatsBar((v) => !v)}
+                          onEditServer={() => setModalState({ ...(servers.find((x) => x.id === s.server.id) ?? s.server), password: '' })}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
+              );
+            })()}
+
+            {/* Broadcast Command Bar */}
+            {broadcastOpen && (
+              <div
+                className="flex items-center gap-2 px-2.5 py-1.5 shrink-0"
+                style={{ background: 'rgba(245,158,11,0.12)', borderTop: '1px solid rgba(245,158,11,0.4)' }}
+              >
+                <Radio size={12} className="text-amber-400 shrink-0" />
+                <span className="text-[11px] font-medium text-amber-300 shrink-0">
+                  广播至全部 {sessions.length} 个会话
+                </span>
+                <input
+                  value={broadcastCmd}
+                  onChange={(e) => setBroadcastCmd(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleBroadcastSend();
+                  }}
+                  placeholder="输入命令并按回车同步发送到所有已打开的 SSH 终端..."
+                  className="input-field flex-1 px-2.5 py-1 font-mono text-[11.5px]"
+                />
+                <button
+                  onClick={() => void handleBroadcastSend()}
+                  disabled={!broadcastCmd.trim()}
+                  className="btn-accent flex items-center gap-1 px-3 py-1 text-[11.5px] cursor-pointer disabled:opacity-45"
+                >
+                  <Send size={11} /> 发送
+                </button>
+              </div>
+            )}
 
             {/* Quick Command Bar */}
             <div
@@ -711,6 +824,7 @@ export const ServerPage: React.FC = () => {
         <ServerModal
           initial={modalState}
           existingGroups={existingGroups}
+          servers={servers}
           onClose={() => setModalState(null)}
           onSave={handleSaveServer}
         />

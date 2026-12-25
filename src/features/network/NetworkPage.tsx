@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
-import { Globe, Loader2, Play, Route, Search, ShieldCheck } from 'lucide-react';
+import { Globe, Loader2, Lock, Play, Route, Search, ShieldCheck } from 'lucide-react';
 import { SectionHeader } from '@/components/Common';
 import { api, isTauriEnv } from '@/lib/ipc';
 import { useAppStore } from '@/store/useAppStore';
-import type { DnsRecord, HttpProbeResult, PingResult, TcpCheckResult } from '@/lib/types';
+import type { DnsRecord, HttpProbeResult, PingResult, TcpCheckResult, TlsCertInfo } from '@/lib/types';
 
 export const NetworkPage: React.FC = () => {
   const pushToast = useAppStore((s) => s.pushToast);
-  const [tab, setTab] = useState<'ping' | 'dns' | 'tcp' | 'http' | 'trace'>('ping');
+  const [tab, setTab] = useState<'ping' | 'dns' | 'tcp' | 'http' | 'ssl' | 'trace'>('ping');
   const [loading, setLoading] = useState(false);
 
   const [pingHost, setPingHost] = useState('223.5.5.5');
@@ -29,6 +29,10 @@ export const NetworkPage: React.FC = () => {
 
   const [traceHost, setTraceHost] = useState('223.5.5.5');
   const [traceOutput, setTraceOutput] = useState('');
+
+  const [sslHost, setSslHost] = useState('github.com');
+  const [sslPort, setSslPort] = useState(443);
+  const [sslResult, setSslResult] = useState<TlsCertInfo | null>(null);
 
   const run = async (fn: () => Promise<void>) => {
     if (!isTauriEnv()) {
@@ -62,6 +66,7 @@ export const NetworkPage: React.FC = () => {
             ['dns', 'DNS 查询', Search],
             ['tcp', 'TCP 端口', ShieldCheck],
             ['http', 'HTTP/HTTPS', Globe],
+            ['ssl', 'SSL 证书', Lock],
             ['trace', 'Traceroute', Route],
           ] as const
         ).map(([id, label, Icon]) => {
@@ -213,6 +218,51 @@ export const NetworkPage: React.FC = () => {
                   <pre className="overflow-auto rounded-lg p-3 font-mono text-[11.5px] selectable whitespace-pre-wrap break-all" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
                     {httpResult.bodyPreview || '(无响应体预览)'}
                   </pre>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'ssl' && (
+          <>
+            <div className="flex flex-wrap gap-2 mb-4">
+              <input value={sslHost} onChange={(e) => setSslHost(e.target.value)} className="input-field flex-1 min-w-[220px] px-3 py-1.5 font-mono text-[12.5px]" placeholder="域名或 IP（如 github.com）" />
+              <input type="number" min={1} max={65535} value={sslPort} onChange={(e) => setSslPort(Number(e.target.value) || 443)} className="input-field w-24 px-2.5 py-1.5 font-mono text-[12.5px]" />
+              <button disabled={loading} onClick={() => void run(async () => setSslResult(await api.netInspectTlsCert(sslHost, sslPort)))} className="btn-accent flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] cursor-pointer">
+                {loading ? <Loader2 size={13} className="animate-spin" /> : <Lock size={13} />} 检测证书
+              </button>
+            </div>
+            {sslResult && (
+              <div className="flex-1 min-h-0 overflow-auto space-y-3 text-[12.5px]">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="rounded-lg p-3" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>剩余有效期</div>
+                    <div className="mt-1 font-mono text-[20px] font-bold" style={{ color: sslResult.isExpired ? '#f87171' : sslResult.daysRemaining < 30 ? '#fbbf24' : '#34d399' }}>
+                      {sslResult.isExpired ? `已过期 ${Math.abs(sslResult.daysRemaining)} 天` : `${sslResult.daysRemaining} 天`}
+                    </div>
+                  </div>
+                  <div className="rounded-lg p-3" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>TLS 版本 / 证书链</div>
+                    <div className="mt-1 font-mono text-[15px] font-semibold">{sslResult.tlsVersion} · {sslResult.chainLength} 级</div>
+                  </div>
+                  <div className="rounded-lg p-3" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>过期时间</div>
+                    <div className="mt-1 font-mono text-[13.5px] font-semibold">{sslResult.notAfter}</div>
+                  </div>
+                </div>
+                <div className="rounded-lg p-3 space-y-2 font-mono text-[12px] selectable" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
+                  <div><span className="opacity-60">Subject: </span>{sslResult.subject}</div>
+                  <div><span className="opacity-60">Issuer: </span>{sslResult.issuer}</div>
+                  <div><span className="opacity-60">Valid From: </span>{sslResult.notBefore}</div>
+                  <div><span className="opacity-60">Serial: </span>{sslResult.serial}</div>
+                  <div><span className="opacity-60">Algorithm: </span>{sslResult.signatureAlgorithm}</div>
+                  <div>
+                    <span className="opacity-60">SAN ({sslResult.sanNames.length}): </span>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {sslResult.sanNames.map((s) => <span key={s} className="kbd-chip">{s}</span>)}
+                    </div>
+                  </div>
                 </div>
               </div>
             )}

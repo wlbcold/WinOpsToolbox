@@ -10,8 +10,8 @@
 
 前往本仓库 **[Releases](https://github.com/wlbcold/WinOpsToolbox/releases)** 页面下载最新版本：
 
-- **安装版（推荐）**：`WinOps Toolbox_1.0.2_x64-setup.exe`（NSIS 安装器，支持简体中文 / English，仅当前用户安装）
-- **免安装单文件版**：`WinOpsToolbox-v1.0.2-portable-x64.exe`（双击即用）
+- **安装版（推荐）**：`WinOps Toolbox_1.1.0_x64-setup.exe`（NSIS 安装器，支持简体中文 / English，仅当前用户安装）
+- **免安装单文件版**：`WinOpsToolbox-v1.1.0-portable-x64.exe`（双击即用）
 
 > **便携模式**：在 `.exe` 同级目录创建一个名为 `.portable` 的空文件，应用数据（SQLite、日志、备份）会自动保存到同级 `./data/` 目录；默认保存在 `%APPDATA%\WinOpsToolbox\`。
 >
@@ -21,39 +21,46 @@
 
 ## 核心功能
 
-### 1. 本机运维管理
+### 1. 本机运维管理与运维套件
 - **工作台与系统监控**：CPU 总览/分核心、内存、磁盘、网卡实时速率与历史趋势图。
 - **进程管理**：搜索、排序、资源占用查看及结束进程。
 - **Windows 服务管理**：中文化状态/启动类型、按名称与状态筛选、排序、启动/停止/重启（自动处理 Windows CP936/GBK 编码输出，避免中文乱码）。
 - **端口占用**：TCP / UDP 监听与连接列表，支持筛选、排序及关联 PID 跳转进程管理。
+- **运维套件（v1.1.0 新增）**：
+  - **Hosts 多方案切换**：支持多组配置管理、一键写入并自动备份（`hosts-*.bak`）、历史回滚及自动刷新 DNS。
+  - **环境变量与 PATH 编辑器**：用户/系统变量增删改，逐行编辑 `PATH`（去重、失效路径红色高亮、顺序调整）。
+  - **启动项与计划任务**：查看/移除 `HKCU`/`HKLM` Run 及启动目录项，浏览非微软计划任务。
+  - **轻量磁盘空间分析**：递归扫描目录/盘符占用分布（Top 120 项）。
+  - **本地日志 Live Tail**：按字节偏移增量追踪大日志文件。
 
 ### 2. 多数据库与中间件工作台（Navicat 风格）
 全部驱动采用纯 Rust + `rustls` 实现，无 OpenSSL / `aws-lc-sys` / `rdkafka` 原生动态库依赖：
 
 | 类型 | 主要能力 |
 | --- | --- |
-| **MySQL / MariaDB** | 多级对象树（连接→库→表/视图/函数→字段）、分页数据浏览与行内增删改、无主键表 `LIMIT 1` 定位、可视化表结构设计器/DDL、建删库、复制/重命名表 |
-| **PostgreSQL** | 完整对象浏览、数据网格编辑、表结构与 DDL、多语句查询与 SQL 智能补全 |
+| **MySQL / MariaDB** | 多级对象树（连接→库→表/视图/函数→字段）、分页数据浏览与行内增删改、无主键表 `LIMIT 1` 定位、可视化表结构设计器/DDL、建删库、复制/重命名表、**`.sql` 导入、单表 SQL 转储、跨表结构 Diff** |
+| **PostgreSQL** | 完整对象浏览、数据网格编辑、表结构与 DDL、多语句查询与 SQL 智能补全、**`.sql` 导入、SQL 转储与结构 Diff** |
 | **SQL Server (MSSQL)** | 基于 `tiberius`，支持库/表/视图/存储过程、索引与外键查看、`OFFSET ... FETCH` 分页、行内增删改、T-SQL 补全与 `USE` 切换 |
 | **SQLite** | 本地文件浏览、内置一键创建示例库（`users` / `orders` / `server_nodes`）、表数据与结构编辑 |
 | **ClickHouse** | HTTP / HTTPS 接口查询、库表结构浏览、专用关键字与函数补全 |
-| **MongoDB** | 支持主机或 `mongodb://` / `mongodb+srv://` URI 与 TLS、集合浏览、JSON Filter/Sort 分页查询、文档增删改、命令控制台 |
-| **Redis** | DB 0~15 切换、`SCAN` 安全扫描、String / Hash / List / Set / ZSet 可视化编辑、TTL 修改、命令控制台、**支持明文 TCP / TLS（严格校验证书 & 自签名跳过校验）** |
-| **Kafka** | 基于纯 Rust `rskafka`，多 Broker 地址、TLS、Topic 管理、分区水位查看、上下/左右可拖拽分栏、紧凑数组智能 JSON 格式化（适合波形/高频数组数据）、关键字筛选、倒序查看与全屏弹窗、发送消息 |
+| **MongoDB** | 支持主机或 `mongodb://` / `mongodb+srv://` URI 与 TLS、可收起集合栏、紧凑/展开 JSON、Filter/Sort 分页查询、文档增删改、命令控制台 |
+| **Redis** | DB 0~15 切换、`SCAN` 安全扫描、可收起 Key 栏、String / Hash / List / Set / ZSet 编辑、TTL 修改、命令控制台、**支持明文 TCP / TLS、前缀预览批量 `UNLINK` 删除、大 Key 内存分析 (`MEMORY USAGE`)** |
+| **Kafka** | 基于纯 Rust `rskafka`，多 Broker 地址、TLS、Topic 管理、分区水位查看、上下/左右可拖拽分栏、紧凑数组智能 JSON 格式化、**Live Tail 实时追踪、导出 JSON**、发送消息（注：`rskafka 0.5` 暂不支持 SASL 认证） |
 | **MQTT** | TCP / TLS 连接、订阅/取消订阅、QoS 0/1/2、Retain、实时消息流与 Hex/JSON 预览 |
 
 - **SQL 智能补全与安全保护**：输入 `fr` 自动提示 `FROM`，按 `Tab` 补全；支持只读连接后端硬性拦截、高危 DDL/无 `WHERE` 删除二次确认及 `PROD` 生产标签防误操作校验。
+- **SSH 隧道转发**：数据库 / 中间件连接支持绑定 SSH 跳板机自动建立本地 `127.0.0.1` 端口转发通道。
 
 ### 3. SSH / SFTP 远程终端（参考 Xshell / FinalShell）
-- 连接新建/编辑/复制/分组/搜索、密码与私钥认证、连接测试、`keyboard-interactive` 认证回退（兼容 JumpServer 等堡垒机）。
-- `xterm.js` 多标签终端（适配中文等宽字体间距）、快捷命令收藏、`known_hosts` 指纹管理与撤销。
-- 顶部远程主机资源状态条、底部可拖拽停靠 SFTP 文件浏览器，支持上传/下载/重命名/删除与在线文本编辑。
+- 连接新建/编辑/复制/分组/搜索、密码与私钥认证、连接测试、`keyboard-interactive` 认证回退（兼容 JumpServer 等堡垒机）、**跳板机级联 (ProxyJump，最多 3 跳)**。
+- `xterm.js` 多标签终端（适配中文等宽字体间距）、**左右双分屏终端与批量命令广播**、快捷命令收藏、`known_hosts` 指纹管理与撤销。
+- 顶部远程主机资源状态条、底部可拖拽停靠 SFTP 文件浏览器，支持**本地文件拖拽上传**、上传/下载/重命名/删除与在线文本编辑。
 
 ### 4. Docker 管理与网络诊断
 - **Docker**：本机容器列表、启停/重启/删除、实时日志、镜像列表与拉取/删除（依赖本机 Docker CLI）。
-- **网络诊断**：Ping、DNS 查询、TCP 端口批量探测、Traceroute、HTTP 探测。
+- **网络诊断**：Ping、DNS 查询、TCP 端口批量探测、Traceroute、HTTP 探测、**SSL/TLS 证书检测**（过期剩余天数、SAN、颁发者、TLS 版本与证书链长度）。
 
-### 5. 开发工具箱（纯本地离线）
+### 5. 开发工具箱（15 项纯本地离线）
 - **JSON 格式化**（美化 / 压缩 / Key 排序 / 转义与反转义 / 校验）
 - **SQL 格式化**（MySQL / PostgreSQL / SQL Server T-SQL / SQLite / 标准 SQL & ClickHouse）
 - **Base64 编解码**（UTF-8 中文安全、URL-safe 模式）
@@ -62,11 +69,13 @@
 - **时间戳转换**（实时走时、10 位秒 / 13 位毫秒双向转换）
 - **UUID v4 批量生成**（1–200 个、大小写、去短横线、SQL 引号格式）
 - **正则表达式测试**（实时高亮、捕获组表格、常见预设、替换预览）
-- **接口请求（参考 Postman）**：经 Rust `reqwest` 发包无浏览器 CORS 限制，支持 **URL↔Params 双向同步**、**直接粘贴或弹窗导入 cURL 命令**（Bash / Chrome DevTools / Windows CMD `^` / PowerShell `curl.exe`）、Bearer/Basic Auth、JSON 美化、复制 cURL 与本地收藏。
+- **接口请求（参考 Postman）**：经 Rust `reqwest` 发包无浏览器 CORS 限制，支持 **SQLite 集合持久化、环境变量 `{{var}}`、请求历史、multipart/form-data 文件上传、忽略自签名 TLS、URL↔Params 双向同步、cURL 自动解析导入**、Bearer/Basic Auth 与 **响应 JSON → TS/Java/Go/Rust 代码生成**。
+- **文本 / JSON Diff 对比**、**Cron 表达式解析**（5/6 位）、**YAML ↔ JSON ↔ TOML ↔ Properties 互转**、**Hash / HMAC（MD5/SHA-1/256/384/512）与强密码生成**、**IPv4 / CIDR 子网计算**、**离线二维码生成**。
 
-### 6. 个性化主题与外观
+### 6. 个性化主题、托盘与数据迁移
 - 内置多套深浅色预设，支持自定义主题色、背景/面板/文字/边框颜色、圆角、界面密度、编辑器与终端字号。
-- `Ctrl+K` 全局命令面板，一键跳转页面与工具。
+- `Ctrl+K` 全局命令面板，一键跳转页面与工具；**全模块可拖拽调整侧栏宽度**。
+- **系统托盘驻留开关**、**GitHub Releases 新版本检测**、**`.winops` 加密配置导出/导入**（PBKDF2-HMAC-SHA256 + AES-256-CBC + HMAC-SHA256，可选包含凭据管理器密码）。
 
 ---
 
@@ -101,7 +110,7 @@ npm run tauri:build
 
 打包完成后产物位于：
 - `src-tauri/target/release/winops-toolbox.exe`
-- `src-tauri/target/release/bundle/nsis/WinOps Toolbox_1.0.2_x64-setup.exe`
+- `src-tauri/target/release/bundle/nsis/WinOps Toolbox_1.1.0_x64-setup.exe`
 
 ---
 

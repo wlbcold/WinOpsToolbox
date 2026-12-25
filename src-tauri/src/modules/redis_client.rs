@@ -459,3 +459,123 @@ pub async fn exec_command(conn: &DbConnectionDto, db_index: u32, raw_cmd: &str) 
     let val: Value = cmd.query_async(&mut c).await.map_err(|e| format!("Redis 错误: {e}"))?;
     Ok(format_value_pretty(&val, 0))
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisBigKeyItem {
+    pub key: String,
+    pub key_type: String,
+    pub ttl: i64,
+    pub bytes: i64,
+}
+
+pub async fn batch_delete_prefix(
+    conn: &DbConnectionDto,
+    db_index: u32,
+    pattern: &str,
+    dry_run: bool,
+) -> Result<Vec<String>, String> {
+    if !dry_run && conn.read_only {
+        return Err("只读连接不允许批量删除 Redis Key".to_string());
+    }
+    let pat = pattern.trim();
+    if pat.is_empty() || pat == "*" {
+        return Err("安全限制：批量删除请填写具体前缀模式（如 cache:temp:*），不允许直接匹配 *".to_string());
+    }
+    let mut c = open_conn(conn, db_index).await?;
+    let mut cursor: u64 = 0;
+    let mut matched: Vec<String> = Vec::new();
+    let mut rounds = 0;
+    while matched.len() < 500 && rounds < 30 {
+        rounds += 1;
+        let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(pat)
+            .arg("COUNT")
+            .arg(200)
+            .query_async(&mut c)
+            .await
+            .map_err(|e| format!("SCAN 失败: {e}"))?;
+        for k in batch {
+            if !matched.contains(&k) {
+                matched.push(k);
+                if matched.len() >= 500 {
+                    break;
+                }
+            }
+        }
+        if next == 0 {
+            break;
+        }
+        cursor = next;
+    }
+    if !dry_run && !matched.is_empty() {
+        let mut pipe = redis::pipe();
+        for k in &matched {
+            pipe.cmd("UNLINK").arg(k);
+        }
+        let _: Vec<Value> = pipe.query_async(&mut c).await.map_err(|e| format!("批量删除失败: {e}"))?;
+    }
+    matched.sort();
+    Ok(matched)
+}
+
+pub async fn scan_big_keys(
+    conn: &DbConnectionDto,
+    db_index: u32,
+    pattern: &str,
+    limit: usize,
+) -> Result<Vec<RedisBigKeyItem>, String> {
+    let mut c = open_conn(conn, db_index).await?;
+    let pat = if pattern.trim().is_empty() { "*" } else { pattern.trim() };
+    let cap = limit.clamp(20, 300);
+    let mut cursor: u64 = 0;
+    let mut found: Vec<String> = Vec::new();
+    let mut rounds = 0;
+    while found.len() < cap && rounds < 15 {
+        rounds += 1;
+        let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(pat)
+            .arg("COUNT")
+            .arg(200)
+            .query_async(&mut c)
+            .await
+            .map_err(|e| format!("SCAN 失败: {e}"))?;
+        for k in batch {
+            if !found.contains(&k) {
+                found.push(k);
+                if found.len() >= cap {
+                    break;
+                }
+            }
+        }
+        if next == 0 {
+            break;
+        }
+        cursor = next;
+    }
+
+    let mut pipe = redis::pipe();
+    for k in &found {
+        pipe.cmd("TYPE").arg(k).cmd("TTL").arg(k).cmd("MEMORY").arg("USAGE").arg(k);
+    }
+    let meta: Vec<Value> = pipe.query_async(&mut c).await.unwrap_or_default();
+    let mut out = Vec::with_capacity(found.len());
+    for (i, k) in found.into_iter().enumerate() {
+        let key_type = meta.get(i * 3).map(format_value_compact).unwrap_or_else(|| "string".into());
+        let ttl = meta
+            .get(i * 3 + 1)
+            .and_then(|v| match v { Value::Int(n) => Some(*n), _ => None })
+            .unwrap_or(-1);
+        let bytes = meta
+            .get(i * 3 + 2)
+            .and_then(|v| match v { Value::Int(n) => Some(*n), _ => None })
+            .unwrap_or(0);
+        out.push(RedisBigKeyItem { key: k, key_type, ttl, bytes });
+    }
+    out.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    Ok(out)
+}

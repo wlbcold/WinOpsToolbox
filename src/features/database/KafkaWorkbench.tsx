@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import {
   ArrowDownUp,
   Columns2,
   Copy,
+  Download,
   Layers,
   Maximize2,
   PanelLeftClose,
   PanelLeftOpen,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   Rows2,
@@ -20,7 +24,7 @@ import {
 import { EnvBadge } from '@/components/Common';
 import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle';
 import { api, isTauriEnv } from '@/lib/ipc';
-import { copyToClipboard, formatBytes } from '@/lib/format';
+import { copyToClipboard, downloadTextFile, formatBytes } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
 import type {
   DbConnection,
@@ -96,6 +100,9 @@ export const KafkaWorkbench: React.FC<KafkaWorkbenchProps> = ({ connection }) =>
   const [fetchLimit, setFetchLimit] = useState(30);
   const [messages, setMessages] = useState<KafkaMessageRecord[]>([]);
   const [selectedMsg, setSelectedMsg] = useState<KafkaMessageRecord | null>(null);
+  const [liveTail, setLiveTail] = useState(false);
+  const lastOffsetRef = useRef<number | null>(null);
+  const pollingRef = useRef(false);
 
   // Produce state
   const [prodPart, setProdPart] = useState(0);
@@ -159,6 +166,9 @@ export const KafkaWorkbench: React.FC<KafkaWorkbenchProps> = ({ connection }) =>
         limit: fetchLimit,
       });
       setMessages(list);
+      if (list.length > 0) {
+        lastOffsetRef.current = Math.max(...list.map((m) => m.offset));
+      }
       setSelectedMsg(newestFirst ? (list[list.length - 1] ?? null) : (list[0] ?? null));
     } catch (e) {
       pushToast({ type: 'error', title: '拉取 Kafka 消息失败', detail: String(e) });
@@ -166,6 +176,74 @@ export const KafkaWorkbench: React.FC<KafkaWorkbenchProps> = ({ connection }) =>
       setLoading(false);
     }
   }, [connection.id, activeTopic, selectedPart, offsetMode, startOffset, fetchLimit, newestFirst, pushToast]);
+
+  const handleExportMessages = async () => {
+    if (displayedMessages.length === 0) {
+      pushToast({ type: 'warning', title: '当前无可导出的消息' });
+      return;
+    }
+    const content = JSON.stringify(displayedMessages, null, 2);
+    const defaultName = `kafka-${activeTopic || 'topic'}-p${selectedPart}.json`.replace(/[^\w.-]+/g, '_');
+    if (!isTauriEnv()) {
+      downloadTextFile(defaultName, content, 'application/json');
+      return;
+    }
+    try {
+      const target = await saveFileDialog({
+        defaultPath: defaultName,
+        filters: [{ name: 'JSON', extensions: ['json'] }],
+      });
+      if (target) {
+        await api.exportQueryToFile(target, content);
+        pushToast({ type: 'success', title: `已导出 ${displayedMessages.length} 条消息`, detail: target });
+      }
+    } catch (e) {
+      pushToast({ type: 'error', title: '导出失败', detail: String(e) });
+    }
+  };
+
+  useEffect(() => {
+    if (!liveTail || !activeTopic || !isTauriEnv()) return;
+    const poll = async () => {
+      if (pollingRef.current) return;
+      pollingRef.current = true;
+      try {
+        const nextList = await api.kafkaFetchMessages({
+          connectionId: connection.id,
+          topic: activeTopic,
+          partition: selectedPart,
+          offsetMode: lastOffsetRef.current !== null ? 'offset' : 'latest',
+          startOffset: lastOffsetRef.current !== null ? lastOffsetRef.current + 1 : 0,
+          limit: 50,
+        });
+        if (nextList.length > 0) {
+          lastOffsetRef.current = Math.max(
+            lastOffsetRef.current ?? -1,
+            ...nextList.map((m) => m.offset),
+          );
+          setMessages((prev) => {
+            const seen = new Set(prev.map((m) => `${m.partition}-${m.offset}`));
+            const merged = [...prev];
+            for (const item of nextList) {
+              const k = `${item.partition}-${item.offset}`;
+              if (!seen.has(k)) {
+                seen.add(k);
+                merged.push(item);
+              }
+            }
+            return merged.slice(-500);
+          });
+        }
+      } catch {
+        // Keep polling quiet on transient timeouts
+      } finally {
+        pollingRef.current = false;
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2500);
+    return () => window.clearInterval(timer);
+  }, [liveTail, activeTopic, connection.id, selectedPart]);
 
   useEffect(() => {
     void loadTopics();
@@ -177,9 +255,15 @@ export const KafkaWorkbench: React.FC<KafkaWorkbenchProps> = ({ connection }) =>
       void loadPartitions(activeTopic);
       setMessages([]);
       setSelectedMsg(null);
+      setLiveTail(false);
+      lastOffsetRef.current = null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTopic]);
+
+  useEffect(() => {
+    lastOffsetRef.current = null;
+  }, [selectedPart]);
 
   const handleProduce = async () => {
     if (!activeTopic) return;
@@ -469,6 +553,27 @@ export const KafkaWorkbench: React.FC<KafkaWorkbenchProps> = ({ connection }) =>
                     />
                     <button onClick={() => void handleFetch()} disabled={loading} className="btn-accent flex items-center gap-1 px-3 py-1 text-[11.5px] cursor-pointer whitespace-nowrap">
                       <RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> 拉取消息
+                    </button>
+                    <button
+                      onClick={() => setLiveTail((v) => !v)}
+                      className="btn-ghost flex items-center gap-1 px-2.5 py-1 text-[11.5px] cursor-pointer whitespace-nowrap"
+                      style={{
+                        background: liveTail ? 'rgba(16,185,129,0.16)' : undefined,
+                        borderColor: liveTail ? '#10b981' : undefined,
+                        color: liveTail ? '#34d399' : undefined,
+                      }}
+                      title="每 2.5 秒增量拉取新消息（上限保留 500 条）"
+                    >
+                      {liveTail ? <Pause size={12} /> : <Play size={12} />}
+                      {liveTail ? '追踪中' : 'Live Tail'}
+                    </button>
+                    <button
+                      onClick={() => void handleExportMessages()}
+                      disabled={displayedMessages.length === 0}
+                      className="btn-ghost flex items-center gap-1 px-2 py-1 text-[11.5px] cursor-pointer whitespace-nowrap disabled:opacity-45"
+                      title="将当前列表消息导出为 JSON"
+                    >
+                      <Download size={12} /> 导出 JSON
                     </button>
 
                     <div className="ml-auto flex items-center gap-1.5">

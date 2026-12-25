@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   Activity,
+  ArrowUpCircle,
   Container,
   Cpu,
   Database,
@@ -15,15 +17,16 @@ import {
   Search,
   Settings,
   Shield,
+  SlidersHorizontal,
   Square,
   Terminal,
   Wrench,
   X,
 } from 'lucide-react';
-import { isTauriEnv } from '@/lib/ipc';
+import { api, isTauriEnv } from '@/lib/ipc';
 import { useAppStore } from '@/store/useAppStore';
 import { ThemeQuickPopover } from '@/components/ThemeQuickPopover';
-import type { NavPage } from '@/lib/types';
+import type { NavPage, UpdateCheckResult } from '@/lib/types';
 
 interface NavGroup {
   title: string;
@@ -44,6 +47,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'system-processes', label: '进程管理', icon: <Cpu size={16} /> },
       { id: 'system-services', label: '服务管理', icon: <Wrench size={16} /> },
       { id: 'system-ports', label: '端口占用', icon: <Network size={16} /> },
+      { id: 'ops-tools', label: '运维套件', icon: <SlidersHorizontal size={16} /> },
     ],
   },
   {
@@ -81,6 +85,23 @@ export const AppShell: React.FC<AppShellProps> = ({
 }) => {
   const { activePage, setActivePage, setCommandPaletteOpen, activeTasks } = useAppStore();
   const [collapsed, setCollapsed] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    let alive = true;
+    api
+      .checkLatestRelease()
+      .then((res) => {
+        if (alive && res.hasUpdate) setUpdateInfo(res);
+      })
+      .catch(() => {
+        // Silent check: ignore offline or rate-limited environments
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const handleWin = async (action: 'minimize' | 'maximize' | 'close') => {
     if (!isTauriEnv()) return;
@@ -146,6 +167,21 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Right controls */}
         <div className="flex items-center gap-1">
+          {updateInfo?.hasUpdate && (
+            <button
+              onClick={() => void openUrl(updateInfo.releaseUrl).catch(() => {})}
+              className="hidden lg:flex items-center gap-1 mr-1 rounded px-2 py-0.5 text-[10.5px] font-medium cursor-pointer transition hover:opacity-90"
+              style={{
+                background: 'var(--accent-soft)',
+                color: 'var(--accent)',
+                border: '1px solid var(--accent)',
+              }}
+              title={`发现新版本 v${updateInfo.latestVersion}，点击前往 GitHub Releases 下载`}
+            >
+              <ArrowUpCircle size={11} />
+              新版本 v{updateInfo.latestVersion}
+            </button>
+          )}
           <div
             className="hidden md:flex items-center gap-1 mr-1 rounded px-2 py-0.5 text-[10.5px] font-medium"
             style={{
@@ -291,7 +327,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <span style={{ color: 'var(--accent)' }}>后台任务 {activeTasks}</span>
           )}
           <span>离线可用 · 零云端依赖</span>
-          <span className="font-mono">v1.0.2</span>
+          <span className="font-mono">v1.1.0</span>
         </div>
       </footer>
     </div>

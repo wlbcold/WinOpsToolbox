@@ -6,12 +6,14 @@ import {
   Columns3,
   Copy,
   Database,
+  Download,
   Edit3,
   Eraser,
   Eye,
   EyeOff,
   FileCode2,
   FolderPlus,
+  GitCompare,
   KeyRound,
   Layers,
   Leaf,
@@ -79,6 +81,8 @@ interface ObjectTreeProps {
   onRenameTable: (conn: DbConnection, dbName: string, table: TableMeta) => void;
   onTruncateTable: (conn: DbConnection, dbName: string, table: TableMeta) => void;
   onDropTable: (conn: DbConnection, dbName: string, table: TableMeta) => void;
+  onExportTableDump: (conn: DbConnection, dbName: string, table: TableMeta) => void;
+  onCompareTableSchema: (conn: DbConnection, dbName: string, table: TableMeta) => void;
   onCopyText: (text: string, label: string) => void;
   onCreateDemo: () => void;
   onSelectObjectsOverview: (conn: DbConnection, dbName: string) => void;
@@ -122,6 +126,8 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({
   onRenameTable,
   onTruncateTable,
   onDropTable,
+  onExportTableDump,
+  onCompareTableSchema,
   onCopyText,
   onCreateDemo,
   onSelectObjectsOverview,
@@ -639,6 +645,8 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({
               <MenuBtn icon={<Copy size={13} />} label="复制表名" onClick={() => { onCopyText(ctxMenu.table!.name, '已复制表名'); setCtxMenu(null); }} />
               {ctxMenu.kind === 'table' && (
                 <>
+                  <MenuBtn icon={<Download size={13} />} label="导出 SQL 转储..." onClick={() => { onExportTableDump(ctxMenu.connection, ctxMenu.databaseName!, ctxMenu.table!); setCtxMenu(null); }} />
+                  <MenuBtn icon={<GitCompare size={13} />} label="结构 Diff 对比..." onClick={() => { onCompareTableSchema(ctxMenu.connection, ctxMenu.databaseName!, ctxMenu.table!); setCtxMenu(null); }} />
                   <MenuBtn icon={<Edit3 size={13} />} label="重命名表..." onClick={() => { onRenameTable(ctxMenu.connection, ctxMenu.databaseName!, ctxMenu.table!); setCtxMenu(null); }} />
                   <MenuBtn icon={<Copy size={13} />} label="复制表（仅结构）" onClick={() => { onCopyTable(ctxMenu.connection, ctxMenu.databaseName!, ctxMenu.table!, false); setCtxMenu(null); }} />
                   <MenuBtn icon={<Copy size={13} />} label="复制表（结构+数据）" onClick={() => { onCopyTable(ctxMenu.connection, ctxMenu.databaseName!, ctxMenu.table!, true); setCtxMenu(null); }} />

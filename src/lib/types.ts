@@ -9,6 +9,7 @@ export type NavPage =
   | 'docker'
   | 'network'
   | 'devtools'
+  | 'ops-tools'
   | 'settings';
 
 export type EnvTag = 'DEV' | 'TEST' | 'PROD';
@@ -158,6 +159,7 @@ export interface ServerProfile {
   keyPath: string;
   hasPassword: boolean;
   notes: string;
+  jumpServerId?: string;
   updatedAt: string;
 }
 
@@ -529,4 +531,127 @@ export interface KafkaMessageRecord {
   value: string;
   headers: [string, string][];
   timestamp: number;
+}
+
+export interface RedisBigKeyItem {
+  key: string;
+  keyType: string;
+  ttl: number;
+  bytes: number;
+}
+
+export interface MultipartField {
+  name: string;
+  value: string;
+  isFile: boolean;
+}
+
+export interface TlsCertInfo {
+  host: string;
+  port: number;
+  subject: string;
+  issuer: string;
+  serial: string;
+  notBefore: string;
+  notAfter: string;
+  daysRemaining: number;
+  isExpired: boolean;
+  signatureAlgorithm: string;
+  sanNames: string[];
+  chainLength: number;
+  tlsVersion: string;
+}
+
+export interface HostsBackupItem {
+  name: string;
+  path: string;
+  size: number;
+  modifiedAt: string;
+}
+
+export interface HostsProfile {
+  id: string;
+  name: string;
+  content: string;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+export interface EnvVarEntry {
+  scope: 'User' | 'Machine' | string;
+  name: string;
+  value: string;
+}
+
+export interface StartupItem {
+  name: string;
+  command: string;
+  location: string;
+  scope: string;
+}
+
+export interface ScheduledTaskItem {
+  name: string;
+  path: string;
+  state: string;
+}
+
+export interface DiskUsageNode {
+  name: string;
+  path: string;
+  isDir: boolean;
+  sizeBytes: number;
+  itemCount: number;
+  percent: number;
+}
+
+export interface LogTailChunk {
+  content: string;
+  nextOffset: number;
+  fileSize: number;
+  truncated: boolean;
+}
+
+export interface ApiEnv {
+  id: string;
+  name: string;
+  varsJson: string;
+  isActive: boolean;
+  updatedAt: string;
+}
+
+export interface ApiRequestRecord {
+  id: string;
+  collectionName: string;
+  name: string;
+  method: string;
+  url: string;
+  paramsJson: string;
+  headersJson: string;
+  authType: string;
+  authToken: string;
+  authUser: string;
+  authPass: string;
+  bodyType: string;
+  body: string;
+  updatedAt: string;
+}
+
+export interface ApiHistoryRecord {
+  id: string;
+  method: string;
+  url: string;
+  statusCode: number | null;
+  latencyMs: number;
+  requestJson: string;
+  executedAt: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  releaseNotes: string;
+  publishedAt: string;
 }

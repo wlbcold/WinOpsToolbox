@@ -150,15 +150,16 @@ struct ServerCred {
     auth_type: String,
     key_path: String,
     password: Option<String>,
+    jump_server_id: String,
 }
 
-fn load_server_cred(state: &AppState, server_id: &str) -> Result<ServerCred, String> {
-    let conn = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-    let (host, port, username, auth_type, key_path, cred_ref): (String, i64, String, String, String, String) = conn
+fn load_server_cred_by_path(db_path: &str, server_id: &str) -> Result<ServerCred, String> {
+    let conn = rusqlite::Connection::open(db_path).map_err(|e| format!("打开本地库失败: {e}"))?;
+    let (host, port, username, auth_type, key_path, cred_ref, jump_id): (String, i64, String, String, String, String, String) = conn
         .query_row(
-            "SELECT host, port, username, auth_type, key_path, credential_ref FROM server_profile WHERE id = ?1",
+            "SELECT host, port, username, auth_type, key_path, credential_ref, COALESCE(jump_server_id, '') FROM server_profile WHERE id = ?1",
             rusqlite::params![server_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )
         .map_err(|e| format!("找不到服务器配置: {e}"))?;
     let password = if cred_ref.is_empty() {
@@ -173,7 +174,12 @@ fn load_server_cred(state: &AppState, server_id: &str) -> Result<ServerCred, Str
         auth_type,
         key_path,
         password,
+        jump_server_id: jump_id,
     })
+}
+
+fn load_server_cred(state: &AppState, server_id: &str) -> Result<ServerCred, String> {
+    load_server_cred_by_path(&state.paths.db_path, server_id)
 }
 
 async fn authenticate_with_fallback(
@@ -246,54 +252,84 @@ async fn establish_handle_with_cred(
     cred: &ServerCred,
     trust_fingerprint: bool,
 ) -> Result<(Option<Handle<ClientHandler>>, ServerKeyOutcome), String> {
-    let config = Arc::new(client::Config {
-        inactivity_timeout: Some(Duration::from_secs(3600)),
-        keepalive_interval: Some(Duration::from_secs(20)),
-        ..Default::default()
-    });
-    let outcome = Arc::new(Mutex::new(None));
-    let handler = ClientHandler {
-        host: cred.host.clone(),
-        port: cred.port,
-        trust_fingerprint,
-        state_db_path: db_path.to_string(),
-        outcome: outcome.clone(),
-    };
+    establish_handle_with_depth(db_path, cred, trust_fingerprint, 0).await
+}
 
-    let connect_fut = client::connect(config, (cred.host.as_str(), cred.port), handler);
-    let connect_res = tokio::time::timeout(Duration::from_secs(12), connect_fut)
-        .await
-        .map_err(|_| format!("连接 {}:{} 超时（12秒）", cred.host, cred.port))?;
-
-    let maybe_outcome = outcome.lock().unwrap().take();
-    if let Some(out) = &maybe_outcome {
-        if out.needs_verify && !out.accepted {
-            return Ok((
-                None,
-                ServerKeyOutcome {
-                    accepted: false,
-                    needs_verify: true,
-                    fingerprint: out.fingerprint.clone(),
-                    key_type: out.key_type.clone(),
-                    reason: out.reason.clone(),
-                },
-            ));
+fn establish_handle_with_depth<'a>(
+    db_path: &'a str,
+    cred: &'a ServerCred,
+    trust_fingerprint: bool,
+    depth: u8,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(Option<Handle<ClientHandler>>, ServerKeyOutcome), String>> + Send + 'a>> {
+    Box::pin(async move {
+        if depth > 3 {
+            return Err("跳板机嵌套层数超过上限（最多 3 层）".to_string());
         }
-    }
+        let config = Arc::new(client::Config {
+            inactivity_timeout: Some(Duration::from_secs(3600)),
+            keepalive_interval: Some(Duration::from_secs(20)),
+            ..Default::default()
+        });
+        let outcome = Arc::new(Mutex::new(None));
+        let handler = ClientHandler {
+            host: cred.host.clone(),
+            port: cred.port,
+            trust_fingerprint,
+            state_db_path: db_path.to_string(),
+            outcome: outcome.clone(),
+        };
 
-    let mut session = connect_res.map_err(|e| format!("SSH 连接失败: {e}"))?;
-    authenticate_with_fallback(&mut session, cred).await?;
+        let connect_res = if !cred.jump_server_id.trim().is_empty() {
+            let jump_cred = load_server_cred_by_path(db_path, &cred.jump_server_id)?;
+            let (maybe_jump, _) = establish_handle_with_depth(db_path, &jump_cred, true, depth + 1).await?;
+            let jump_session = maybe_jump.ok_or_else(|| "跳板机连接建立失败".to_string())?;
+            let chan = jump_session
+                .channel_open_direct_tcpip(&cred.host, cred.port as u32, "127.0.0.1", 0)
+                .await
+                .map_err(|e| format!("经跳板机转发到 {}:{} 失败: {e}", cred.host, cred.port))?;
+            tokio::time::timeout(
+                Duration::from_secs(12),
+                client::connect_stream(config, chan.into_stream(), handler),
+            )
+            .await
+            .map_err(|_| format!("经跳板机连接 {}:{} 超时（12秒）", cred.host, cred.port))?
+        } else {
+            let connect_fut = client::connect(config, (cred.host.as_str(), cred.port), handler);
+            tokio::time::timeout(Duration::from_secs(12), connect_fut)
+                .await
+                .map_err(|_| format!("连接 {}:{} 超时（12秒）", cred.host, cred.port))?
+        };
 
-    Ok((
-        Some(session),
-        maybe_outcome.unwrap_or(ServerKeyOutcome {
-            accepted: true,
-            needs_verify: false,
-            fingerprint: String::new(),
-            key_type: String::new(),
-            reason: String::new(),
-        }),
-    ))
+        let maybe_outcome = outcome.lock().unwrap().take();
+        if let Some(out) = &maybe_outcome {
+            if out.needs_verify && !out.accepted {
+                return Ok((
+                    None,
+                    ServerKeyOutcome {
+                        accepted: false,
+                        needs_verify: true,
+                        fingerprint: out.fingerprint.clone(),
+                        key_type: out.key_type.clone(),
+                        reason: out.reason.clone(),
+                    },
+                ));
+            }
+        }
+
+        let mut session = connect_res.map_err(|e| format!("SSH 连接失败: {e}"))?;
+        authenticate_with_fallback(&mut session, cred).await?;
+
+        Ok((
+            Some(session),
+            maybe_outcome.unwrap_or(ServerKeyOutcome {
+                accepted: true,
+                needs_verify: false,
+                fingerprint: String::new(),
+                key_type: String::new(),
+                reason: String::new(),
+            }),
+        ))
+    })
 }
 
 async fn establish_handle(
@@ -318,6 +354,7 @@ pub async fn test_connection_raw(state: &AppState, input: SaveServerInput) -> Re
         auth_type: input.auth_type,
         key_path: input.key_path,
         password: pw,
+        jump_server_id: input.jump_server_id,
     };
     let started = std::time::Instant::now();
     let (maybe_session, _) = establish_handle_with_cred(&state.paths.db_path, &cred, true).await?;

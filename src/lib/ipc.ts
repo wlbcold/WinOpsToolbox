@@ -1,32 +1,43 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  ApiEnv,
+  ApiHistoryRecord,
+  ApiRequestRecord,
   AppPathsInfo,
   ApplyEditsResult,
   CommandFavorite,
   DatabaseInfo,
   DatabaseObjects,
   DbConnection,
+  DiskUsageNode,
   DnsRecord,
   DockerContainer,
   DockerImage,
   DockerStatus,
+  EnvVarEntry,
+  HostsBackupItem,
+  HostsProfile,
   HttpFullResponse,
   HttpProbeResult,
   KafkaMessageRecord,
   KafkaPartitionInfo,
   KafkaTopicInfo,
   KnownHostRecord,
+  LogTailChunk,
   MongoCollectionInfo,
   MongoDbInfo,
   MongoFindResult,
+  MultipartField,
   OperationLogItem,
   PingResult,
   PortInfo,
   ProcessInfo,
+  RedisBigKeyItem,
   RedisDbInfo,
   RedisKeyDetail,
   RedisKeySummary,
   RemoteServerStats,
+  ScheduledTaskItem,
   ServerProfile,
   ServiceInfo,
   SftpEntry,
@@ -35,11 +46,14 @@ import type {
   SqlHistoryItem,
   SqlQueryResult,
   SqlRiskAssessment,
+  StartupItem,
   SystemSnapshot,
   TableDataResult,
   TableEditBatch,
   TableStructureDetail,
   TcpCheckResult,
+  TlsCertInfo,
+  UpdateCheckResult,
 } from './types';
 
 export function isTauriEnv(): boolean {
@@ -91,6 +105,10 @@ export const api = {
     sshServerId: string;
   }) => call<DbConnection>('save_db_connection', { conn }),
   deleteDbConnection: (id: string) => call<void>('delete_db_connection', { id }),
+  closeDbTunnel: (connectionId: string) => call<void>('close_db_tunnel', { connectionId }),
+  importSqlFile: (filePath: string) => call<string>('import_sql_file', { filePath }),
+  exportTableSqlDump: (connectionId: string, databaseName: string, tableName: string, filePath: string) =>
+    call<number>('export_table_sql_dump', { connectionId, databaseName, tableName, filePath }),
   testDbConnection: (id: string) => call<string>('test_db_connection', { id }),
   testDbConnectionRaw: (conn: {
     id?: string;
@@ -220,6 +238,10 @@ export const api = {
     call<RedisDbInfo[]>('redis_list_dbs', { connectionId }),
   redisScanKeys: (connectionId: string, dbIndex: number, pattern: string, limit = 200) =>
     call<RedisKeySummary[]>('redis_scan_keys', { connectionId, dbIndex, pattern, limit }),
+  redisBatchDeletePrefix: (connectionId: string, dbIndex: number, pattern: string, dryRun: boolean) =>
+    call<string[]>('redis_batch_delete_prefix', { connectionId, dbIndex, pattern, dryRun }),
+  redisScanBigKeys: (connectionId: string, dbIndex: number, pattern: string, limit = 150) =>
+    call<RedisBigKeyItem[]>('redis_scan_big_keys', { connectionId, dbIndex, pattern, limit }),
   redisGetKey: (connectionId: string, dbIndex: number, key: string) =>
     call<RedisKeyDetail>('redis_get_key', { connectionId, dbIndex, key }),
   redisSetString: (connectionId: string, dbIndex: number, key: string, value: string, ttlSecs: number | null) =>
@@ -315,6 +337,7 @@ export const api = {
     keyPath: string;
     password?: string;
     notes: string;
+    jumpServerId?: string;
   }) => call<ServerProfile>('save_server', { server }),
   deleteServer: (id: string) => call<void>('delete_server', { id }),
   listKnownHosts: () => call<KnownHostRecord[]>('list_known_hosts'),
@@ -335,6 +358,7 @@ export const api = {
     keyPath: string;
     password?: string;
     notes: string;
+    jumpServerId?: string;
   }) => call<string>('ssh_test_connection_raw', { server }),
   sshGetServerStats: (serverId: string) =>
     call<RemoteServerStats>('ssh_get_server_stats', { serverId }),
@@ -388,6 +412,10 @@ export const api = {
     headers: [string, string][];
     body?: string | null;
     timeoutSecs?: number;
+    insecureTls?: boolean;
+    multipartFields?: MultipartField[];
+    recordHistory?: boolean;
+    requestJson?: string;
   }) =>
     call<HttpFullResponse>('net_http_request', {
       url: params.url,
@@ -395,6 +423,50 @@ export const api = {
       headers: params.headers,
       body: params.body ?? null,
       timeoutSecs: params.timeoutSecs ?? 30,
+      insecureTls: params.insecureTls ?? false,
+      multipartFields: params.multipartFields ?? [],
+      recordHistory: params.recordHistory ?? true,
+      requestJson: params.requestJson ?? '{}',
     }),
   netHttpProbe: (url: string, method = 'GET') => call<HttpProbeResult>('net_http_probe', { url, method }),
+  netInspectTlsCert: (host: string, port = 443) => call<TlsCertInfo>('net_inspect_tls_cert', { host, port }),
+
+  // Windows Ops Suite
+  hostsReadFile: () => call<string>('hosts_read_file'),
+  hostsWriteFile: (content: string) => call<string>('hosts_write_file', { content }),
+  hostsListBackups: () => call<HostsBackupItem[]>('hosts_list_backups'),
+  hostsReadBackup: (path: string) => call<string>('hosts_read_backup', { path }),
+  hostsListProfiles: () => call<HostsProfile[]>('hosts_list_profiles'),
+  hostsSaveProfile: (id: string | null, name: string, content: string, enabled: boolean) =>
+    call<HostsProfile>('hosts_save_profile', { id, name, content, enabled }),
+  hostsDeleteProfile: (id: string) => call<void>('hosts_delete_profile', { id }),
+  envListVars: () => call<EnvVarEntry[]>('env_list_vars'),
+  envSetVar: (scope: string, name: string, value: string) => call<void>('env_set_var', { scope, name, value }),
+  envDeleteVar: (scope: string, name: string) => call<void>('env_delete_var', { scope, name }),
+  envCheckPaths: (paths: string[]) => call<[string, boolean][]>('env_check_paths', { paths }),
+  startupListItems: () => call<StartupItem[]>('startup_list_items'),
+  startupRemoveItem: (location: string, name: string) => call<void>('startup_remove_item', { location, name }),
+  tasksList: () => call<ScheduledTaskItem[]>('tasks_list'),
+  diskScanUsage: (root: string) => call<DiskUsageNode[]>('disk_scan_usage', { root }),
+  logReadTail: (filePath: string, fromOffset: number | null, maxBytes = 128 * 1024) =>
+    call<LogTailChunk>('log_read_tail', { filePath, fromOffset, maxBytes }),
+
+  // API Client SQLite persistence
+  apiListEnvs: () => call<ApiEnv[]>('api_list_envs'),
+  apiSaveEnv: (id: string | null, name: string, varsJson: string, isActive: boolean) =>
+    call<ApiEnv>('api_save_env', { id, name, varsJson, isActive }),
+  apiDeleteEnv: (id: string) => call<void>('api_delete_env', { id }),
+  apiListRequests: () => call<ApiRequestRecord[]>('api_list_requests'),
+  apiSaveRequest: (req: ApiRequestRecord) => call<ApiRequestRecord>('api_save_request', { req }),
+  apiDeleteRequest: (id: string) => call<void>('api_delete_request', { id }),
+  apiListHistory: (limit = 60) => call<ApiHistoryRecord[]>('api_list_history', { limit }),
+  apiClearHistory: () => call<void>('api_clear_history'),
+
+  // Update Checker & Encrypted Backup & Tray
+  checkLatestRelease: () => call<UpdateCheckResult>('check_latest_release'),
+  exportEncryptedConfig: (passphrase: string, includeSecrets: boolean) =>
+    call<string>('export_encrypted_config', { passphrase, includeSecrets }),
+  importEncryptedConfig: (bundleJson: string, passphrase: string) =>
+    call<string>('import_encrypted_config', { bundleJson, passphrase }),
+  setMinimizeToTray: (enabled: boolean) => call<void>('set_minimize_to_tray', { enabled }),
 };

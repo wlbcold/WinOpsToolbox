@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::core::{now_iso, AppPathsInfo};
 use crate::security;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 pub fn init_database(paths: &AppPathsInfo) -> anyhow::Result<Connection> {
     let db_path = Path::new(&paths.db_path);
@@ -148,9 +148,70 @@ pub fn init_database(paths: &AppPathsInfo) -> anyhow::Result<Connection> {
             created_at TEXT NOT NULL
         );
 
-        PRAGMA user_version = 2;
+        CREATE TABLE IF NOT EXISTS hosts_profile (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
+            enabled INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS api_env (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            vars_json TEXT NOT NULL DEFAULT '{}',
+            is_active INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS api_request (
+            id TEXT PRIMARY KEY,
+            collection_name TEXT NOT NULL DEFAULT '默认集合',
+            name TEXT NOT NULL,
+            method TEXT NOT NULL DEFAULT 'GET',
+            url TEXT NOT NULL DEFAULT '',
+            params_json TEXT NOT NULL DEFAULT '[]',
+            headers_json TEXT NOT NULL DEFAULT '[]',
+            auth_type TEXT NOT NULL DEFAULT 'none',
+            auth_token TEXT NOT NULL DEFAULT '',
+            auth_user TEXT NOT NULL DEFAULT '',
+            auth_pass TEXT NOT NULL DEFAULT '',
+            body_type TEXT NOT NULL DEFAULT 'raw',
+            body TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS api_history (
+            id TEXT PRIMARY KEY,
+            method TEXT NOT NULL,
+            url TEXT NOT NULL,
+            status_code INTEGER,
+            latency_ms INTEGER NOT NULL DEFAULT 0,
+            request_json TEXT NOT NULL DEFAULT '{}',
+            executed_at TEXT NOT NULL
+        );
+
+        PRAGMA user_version = 3;
         ",
     )?;
+
+    // Safe additive migration for v2 -> v3: add jump_server_id to server_profile
+    let has_jump: bool = conn
+        .prepare("PRAGMA table_info(server_profile)")
+        .and_then(|mut s| {
+            let names: Vec<String> = s
+                .query_map([], |r| r.get::<_, String>(1))?
+                .flatten()
+                .collect();
+            Ok(names.iter().any(|n| n == "jump_server_id"))
+        })
+        .unwrap_or(false);
+    if !has_jump {
+        let _ = conn.execute(
+            "ALTER TABLE server_profile ADD COLUMN jump_server_id TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+    }
 
     // Prune overly old history rows so local SQLite stays lean
     let _ = conn.execute(
@@ -253,7 +314,7 @@ pub fn list_operation_logs(conn: &Connection, limit: i64) -> Result<Vec<Operatio
     Ok(rows.flatten().collect())
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerProfileDto {
     pub id: String,
@@ -267,6 +328,8 @@ pub struct ServerProfileDto {
     pub key_path: String,
     pub has_password: bool,
     pub notes: String,
+    #[serde(default)]
+    pub jump_server_id: String,
     pub updated_at: String,
 }
 
@@ -284,12 +347,14 @@ pub struct SaveServerInput {
     pub key_path: String,
     pub password: Option<String>,
     pub notes: String,
+    #[serde(default)]
+    pub jump_server_id: String,
 }
 
 pub fn list_servers(conn: &Connection) -> Result<Vec<ServerProfileDto>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, group_name, name, env_tag, host, port, username, auth_type, key_path, credential_ref, notes, updated_at
+            "SELECT id, group_name, name, env_tag, host, port, username, auth_type, key_path, credential_ref, notes, COALESCE(jump_server_id, ''), updated_at
              FROM server_profile ORDER BY group_name, name",
         )
         .map_err(|e| e.to_string())?;
@@ -308,7 +373,8 @@ pub fn list_servers(conn: &Connection) -> Result<Vec<ServerProfileDto>, String> 
                 key_path: r.get(8)?,
                 has_password: !cred_ref.is_empty() && security::has_secret(&cred_ref),
                 notes: r.get(10)?,
-                updated_at: r.get(11)?,
+                jump_server_id: r.get(11)?,
+                updated_at: r.get(12)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -325,8 +391,8 @@ pub fn save_server(conn: &Connection, input: SaveServerInput) -> Result<ServerPr
     }
     let updated_at = now_iso();
     conn.execute(
-        "INSERT INTO server_profile (id, group_name, name, env_tag, host, port, username, auth_type, key_path, credential_ref, notes, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "INSERT INTO server_profile (id, group_name, name, env_tag, host, port, username, auth_type, key_path, credential_ref, notes, jump_server_id, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(id) DO UPDATE SET
            group_name=excluded.group_name,
            name=excluded.name,
@@ -338,6 +404,7 @@ pub fn save_server(conn: &Connection, input: SaveServerInput) -> Result<ServerPr
            key_path=excluded.key_path,
            credential_ref=excluded.credential_ref,
            notes=excluded.notes,
+           jump_server_id=excluded.jump_server_id,
            updated_at=excluded.updated_at",
         params![
             id,
@@ -351,6 +418,7 @@ pub fn save_server(conn: &Connection, input: SaveServerInput) -> Result<ServerPr
             input.key_path,
             cred_ref,
             input.notes,
+            input.jump_server_id,
             updated_at,
         ],
     )
@@ -369,6 +437,7 @@ pub fn save_server(conn: &Connection, input: SaveServerInput) -> Result<ServerPr
         key_path: input.key_path,
         has_password: security::has_secret(&cred_ref),
         notes: input.notes,
+        jump_server_id: input.jump_server_id,
         updated_at,
     })
 }
@@ -474,7 +543,7 @@ pub fn delete_command_favorite(conn: &Connection, id: &str) -> Result<(), String
 }
 
 // DB Connection CRUD
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DbConnectionDto {
     pub id: String,
@@ -696,7 +765,7 @@ pub fn delete_sql_draft(conn: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SqlFavoriteDto {
     pub id: String,
@@ -902,5 +971,264 @@ pub fn create_demo_sqlite_file(demo_path: &str) -> Result<(), String> {
         ",
     )
     .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------- Hosts Profiles ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostsProfileDto {
+    pub id: String,
+    pub name: String,
+    pub content: String,
+    pub enabled: bool,
+    pub updated_at: String,
+}
+
+pub fn list_hosts_profiles(conn: &Connection) -> Result<Vec<HostsProfileDto>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, name, content, enabled, updated_at FROM hosts_profile ORDER BY updated_at DESC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(HostsProfileDto {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                content: r.get(2)?,
+                enabled: r.get::<_, i64>(3)? != 0,
+                updated_at: r.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.flatten().collect())
+}
+
+pub fn save_hosts_profile(
+    conn: &Connection,
+    id: Option<String>,
+    name: String,
+    content: String,
+    enabled: bool,
+) -> Result<HostsProfileDto, String> {
+    let pid = id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let updated_at = now_iso();
+    conn.execute(
+        "INSERT INTO hosts_profile (id, name, content, enabled, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name, content=excluded.content, enabled=excluded.enabled, updated_at=excluded.updated_at",
+        params![pid, name, content, if enabled { 1 } else { 0 }, updated_at],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(HostsProfileDto { id: pid, name, content, enabled, updated_at })
+}
+
+pub fn delete_hosts_profile(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM hosts_profile WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------- API Client SQLite Persistence ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiEnvDto {
+    pub id: String,
+    pub name: String,
+    pub vars_json: String,
+    pub is_active: bool,
+    pub updated_at: String,
+}
+
+pub fn list_api_envs(conn: &Connection) -> Result<Vec<ApiEnvDto>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, name, vars_json, is_active, updated_at FROM api_env ORDER BY name")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(ApiEnvDto {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                vars_json: r.get(2)?,
+                is_active: r.get::<_, i64>(3)? != 0,
+                updated_at: r.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.flatten().collect())
+}
+
+pub fn save_api_env(
+    conn: &Connection,
+    id: Option<String>,
+    name: String,
+    vars_json: String,
+    is_active: bool,
+) -> Result<ApiEnvDto, String> {
+    let eid = id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let updated_at = now_iso();
+    if is_active {
+        let _ = conn.execute("UPDATE api_env SET is_active = 0", []);
+    }
+    conn.execute(
+        "INSERT INTO api_env (id, name, vars_json, is_active, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(id) DO UPDATE SET name=excluded.name, vars_json=excluded.vars_json, is_active=excluded.is_active, updated_at=excluded.updated_at",
+        params![eid, name, vars_json, if is_active { 1 } else { 0 }, updated_at],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(ApiEnvDto { id: eid, name, vars_json, is_active, updated_at })
+}
+
+pub fn delete_api_env(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM api_env WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiRequestDto {
+    pub id: String,
+    pub collection_name: String,
+    pub name: String,
+    pub method: String,
+    pub url: String,
+    pub params_json: String,
+    pub headers_json: String,
+    pub auth_type: String,
+    pub auth_token: String,
+    pub auth_user: String,
+    pub auth_pass: String,
+    pub body_type: String,
+    pub body: String,
+    pub updated_at: String,
+}
+
+pub fn list_api_requests(conn: &Connection) -> Result<Vec<ApiRequestDto>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, collection_name, name, method, url, params_json, headers_json, auth_type, auth_token, auth_user, auth_pass, body_type, body, updated_at
+             FROM api_request ORDER BY collection_name, name",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(ApiRequestDto {
+                id: r.get(0)?,
+                collection_name: r.get(1)?,
+                name: r.get(2)?,
+                method: r.get(3)?,
+                url: r.get(4)?,
+                params_json: r.get(5)?,
+                headers_json: r.get(6)?,
+                auth_type: r.get(7)?,
+                auth_token: r.get(8)?,
+                auth_user: r.get(9)?,
+                auth_pass: r.get(10)?,
+                body_type: r.get(11)?,
+                body: r.get(12)?,
+                updated_at: r.get(13)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.flatten().collect())
+}
+
+pub fn save_api_request(conn: &Connection, mut req: ApiRequestDto) -> Result<ApiRequestDto, String> {
+    if req.id.trim().is_empty() {
+        req.id = Uuid::new_v4().to_string();
+    }
+    if req.collection_name.trim().is_empty() {
+        req.collection_name = "默认集合".to_string();
+    }
+    req.updated_at = now_iso();
+    conn.execute(
+        "INSERT INTO api_request (id, collection_name, name, method, url, params_json, headers_json, auth_type, auth_token, auth_user, auth_pass, body_type, body, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT(id) DO UPDATE SET
+           collection_name=excluded.collection_name, name=excluded.name, method=excluded.method, url=excluded.url,
+           params_json=excluded.params_json, headers_json=excluded.headers_json, auth_type=excluded.auth_type,
+           auth_token=excluded.auth_token, auth_user=excluded.auth_user, auth_pass=excluded.auth_pass,
+           body_type=excluded.body_type, body=excluded.body, updated_at=excluded.updated_at",
+        params![
+            req.id, req.collection_name, req.name, req.method, req.url,
+            req.params_json, req.headers_json, req.auth_type, req.auth_token,
+            req.auth_user, req.auth_pass, req.body_type, req.body, req.updated_at,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(req)
+}
+
+pub fn delete_api_request(conn: &Connection, id: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM api_request WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiHistoryDto {
+    pub id: String,
+    pub method: String,
+    pub url: String,
+    pub status_code: Option<u16>,
+    pub latency_ms: i64,
+    pub request_json: String,
+    pub executed_at: String,
+}
+
+pub fn record_api_history(
+    conn: &Connection,
+    method: &str,
+    url: &str,
+    status_code: Option<u16>,
+    latency_ms: i64,
+    request_json: &str,
+) {
+    let _ = conn.execute(
+        "INSERT INTO api_history (id, method, url, status_code, latency_ms, request_json, executed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            Uuid::new_v4().to_string(),
+            method,
+            url,
+            status_code.map(|s| s as i64),
+            latency_ms,
+            request_json,
+            now_iso(),
+        ],
+    );
+    let _ = conn.execute(
+        "DELETE FROM api_history WHERE id NOT IN (SELECT id FROM api_history ORDER BY executed_at DESC LIMIT 120)",
+        [],
+    );
+}
+
+pub fn list_api_history(conn: &Connection, limit: i64) -> Result<Vec<ApiHistoryDto>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, method, url, status_code, latency_ms, request_json, executed_at FROM api_history ORDER BY executed_at DESC LIMIT ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![limit.clamp(1, 200)], |r| {
+            Ok(ApiHistoryDto {
+                id: r.get(0)?,
+                method: r.get(1)?,
+                url: r.get(2)?,
+                status_code: r.get::<_, Option<i64>>(3)?.map(|v| v as u16),
+                latency_ms: r.get(4)?,
+                request_json: r.get(5)?,
+                executed_at: r.get(6)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.flatten().collect())
+}
+
+pub fn clear_api_history(conn: &Connection) -> Result<(), String> {
+    conn.execute("DELETE FROM api_history", [])
+        .map_err(|e| e.to_string())?;
     Ok(())
 }

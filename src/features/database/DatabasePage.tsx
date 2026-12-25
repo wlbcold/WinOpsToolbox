@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { save as saveFileDialog } from '@tauri-apps/plugin-dialog';
+import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { format as formatSql } from 'sql-formatter';
 import {
@@ -10,6 +10,8 @@ import {
   Database,
   Download,
   FileCode2,
+  FolderOpen,
+  GitCompare,
   History,
   KeyRound,
   Layers,
@@ -183,6 +185,10 @@ export const DatabasePage: React.FC = () => {
   const [connModalState, setConnModalState] = useState<(Partial<DbConnection> & { password?: string }) | null>(null);
   const [createDbConn, setCreateDbConn] = useState<DbConnection | null>(null);
   const [cellPreview, setCellPreview] = useState<{ col: string; val: string } | null>(null);
+  const [schemaDiff, setSchemaDiff] = useState<{
+    srcKey: string;
+    dstKey: string;
+  } | null>(null);
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const treeResize = useResizableWidth('winops_db_tree_width_v1', 264, 180, 680, 'left');
   const historyResize = useResizableWidth('winops_db_history_width_v1', 260, 190, 560, 'right');
@@ -645,6 +651,66 @@ export const DatabasePage: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
+  const allLoadedTables = useMemo(() => {
+    const out: { key: string; label: string; conn: DbConnection; dbName: string; table: TableMeta }[] = [];
+    for (const [k, objs] of Object.entries(objectsByKey)) {
+      const sep = k.indexOf('::');
+      if (sep < 0) continue;
+      const cid = k.slice(0, sep);
+      const dbName = k.slice(sep + 2);
+      const conn = connections.find((c) => c.id === cid);
+      if (!conn) continue;
+      for (const table of objs.tables) {
+        out.push({
+          key: `${cid}::${dbName}::${table.name}`,
+          label: `${conn.name} / ${dbName}.${table.name}`,
+          conn,
+          dbName,
+          table,
+        });
+      }
+    }
+    return out;
+  }, [objectsByKey, connections]);
+
+  const diffReport = useMemo(() => {
+    if (!schemaDiff) return null;
+    const src = allLoadedTables.find((t) => t.key === schemaDiff.srcKey);
+    const dst = allLoadedTables.find((t) => t.key === schemaDiff.dstKey);
+    if (!src || !dst) return null;
+    const srcCols = new Map(src.table.columns.map((c) => [c.name, c]));
+    const dstCols = new Map(dst.table.columns.map((c) => [c.name, c]));
+    const rows: { col: string; status: 'add' | 'drop' | 'mod'; srcDef: string; dstDef: string }[] = [];
+    const ddl: string[] = [];
+    const q = (n: string) => (dst.conn.dbType === 'postgres' ? `"${n}"` : `\`${n}\``);
+    for (const [name, sc] of srcCols) {
+      const dc = dstCols.get(name);
+      const sDef = `${sc.dataType}${sc.nullable ? ' NULL' : ' NOT NULL'}${sc.defaultValue ? ` DEFAULT ${sc.defaultValue}` : ''}`;
+      if (!dc) {
+        rows.push({ col: name, status: 'add', srcDef: sDef, dstDef: '—' });
+        ddl.push(`ALTER TABLE ${q(dst.table.name)} ADD COLUMN ${q(name)} ${sDef};`);
+      } else {
+        const dDef = `${dc.dataType}${dc.nullable ? ' NULL' : ' NOT NULL'}${dc.defaultValue ? ` DEFAULT ${dc.defaultValue}` : ''}`;
+        if (sDef.toLowerCase() !== dDef.toLowerCase()) {
+          rows.push({ col: name, status: 'mod', srcDef: sDef, dstDef: dDef });
+          ddl.push(
+            dst.conn.dbType === 'postgres'
+              ? `ALTER TABLE ${q(dst.table.name)} ALTER COLUMN ${q(name)} TYPE ${sc.dataType};`
+              : `ALTER TABLE ${q(dst.table.name)} MODIFY COLUMN ${q(name)} ${sDef};`,
+          );
+        }
+      }
+    }
+    for (const [name, dc] of dstCols) {
+      if (!srcCols.has(name)) {
+        const dDef = `${dc.dataType}${dc.nullable ? ' NULL' : ' NOT NULL'}${dc.defaultValue ? ` DEFAULT ${dc.defaultValue}` : ''}`;
+        rows.push({ col: name, status: 'drop', srcDef: '—', dstDef: dDef });
+        ddl.push(`-- 目标表多出字段，按需手动删除：\n-- ALTER TABLE ${q(dst.table.name)} DROP COLUMN ${q(name)};`);
+      }
+    }
+    return { src, dst, rows, ddl: ddl.join('\n') };
+  }, [schemaDiff, allLoadedTables]);
+
   const handleExportSqlResult = async (fmt: 'csv' | 'tsv' | 'json' | 'insert' | 'md') => {
     setExportMenuOpen(false);
     const res = sqlTab?.result;
@@ -871,6 +937,25 @@ export const DatabasePage: React.FC = () => {
               pushToast({ type: 'error', title: '删除失败', detail: String(e) });
             }
           }}
+          onExportTableDump={async (conn, dbName, table) => {
+            if (!isTauriEnv()) return;
+            try {
+              const target = await saveFileDialog({
+                defaultPath: `${dbName}_${table.name}.sql`,
+                filters: [{ name: 'SQL Dump', extensions: ['sql'] }],
+              });
+              if (!target) return;
+              const rows = await api.exportTableSqlDump(conn.id, dbName, table.name, target);
+              pushToast({ type: 'success', title: `SQL 转储完成（${rows} 行）`, detail: target });
+            } catch (e) {
+              pushToast({ type: 'error', title: '导出 SQL 转储失败', detail: String(e) });
+            }
+          }}
+          onCompareTableSchema={(conn, dbName, table) => {
+            const srcKey = `${conn.id}::${dbName}::${table.name}`;
+            const other = allLoadedTables.find((t) => t.key !== srcKey);
+            setSchemaDiff({ srcKey, dstKey: other?.key ?? srcKey });
+          }}
           onCopyText={async (text, label) => {
             await copyToClipboard(text);
             pushToast({ type: 'success', title: label });
@@ -1093,6 +1178,28 @@ export const DatabasePage: React.FC = () => {
                     >
                       EXPLAIN
                     </button>
+                    {isTauriEnv() && (
+                      <button
+                        onClick={async () => {
+                          try {
+                            const picked = await openFileDialog({
+                              multiple: false,
+                              filters: [{ name: 'SQL 脚本', extensions: ['sql', 'txt'] }],
+                            });
+                            if (typeof picked !== 'string') return;
+                            const text = await api.importSqlFile(picked);
+                            updateSqlTab(activeTab.id, { content: text });
+                            pushToast({ type: 'success', title: '已导入 SQL 文件到编辑器', detail: picked });
+                          } catch (e) {
+                            pushToast({ type: 'error', title: '导入 SQL 失败', detail: String(e) });
+                          }
+                        }}
+                        className="btn-ghost flex items-center gap-1 px-2 py-1 text-[12px] cursor-pointer"
+                        title="从本地导入 .sql 脚本到当前编辑器"
+                      >
+                        <FolderOpen size={12} /> 导入 .sql
+                      </button>
+                    )}
                     {isTauriEnv() && (
                       <button
                         onClick={async () => {
@@ -1518,6 +1625,129 @@ export const DatabasePage: React.FC = () => {
             }
           }}
         />
+      )}
+
+      {schemaDiff && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'rgba(0,0,0,0.62)' }}
+          onClick={() => setSchemaDiff(null)}
+        >
+          <div
+            className="flex max-h-[84vh] w-full max-w-4xl flex-col p-5 shadow-2xl"
+            style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-lg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-3 shrink-0">
+              <div className="flex items-center gap-2">
+                <GitCompare size={16} style={{ color: 'var(--accent)' }} />
+                <h3 className="text-[14.5px] font-semibold">表结构 Diff 对比（基于已展开的表）</h3>
+              </div>
+              <button onClick={() => setSchemaDiff(null)} className="cursor-pointer"><X size={15} /></button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3 text-[12px] shrink-0">
+              <label>
+                <span className="block mb-1 opacity-70">源表（基准）</span>
+                <select
+                  value={schemaDiff.srcKey}
+                  onChange={(e) => setSchemaDiff({ ...schemaDiff, srcKey: e.target.value })}
+                  className="input-field w-full px-2.5 py-1.5 font-mono text-[11.5px]"
+                >
+                  {allLoadedTables.map((t) => (
+                    <option key={t.key} value={t.key}>{t.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span className="block mb-1 opacity-70">目标表（生成同步 DDL）</span>
+                <select
+                  value={schemaDiff.dstKey}
+                  onChange={(e) => setSchemaDiff({ ...schemaDiff, dstKey: e.target.value })}
+                  className="input-field w-full px-2.5 py-1.5 font-mono text-[11.5px]"
+                >
+                  {allLoadedTables.map((t) => (
+                    <option key={t.key} value={t.key}>{t.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {diffReport && (
+              <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+                <div className="flex-1 min-h-[140px] overflow-auto rounded-md border" style={{ borderColor: 'var(--border)' }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>字段</th>
+                        <th className="w-20">差异</th>
+                        <th>源表定义</th>
+                        <th>目标表定义</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {diffReport.rows.map((r) => (
+                        <tr key={r.col}>
+                          <td className="font-mono font-semibold">{r.col}</td>
+                          <td>
+                            <span
+                              className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                              style={{
+                                background: r.status === 'add' ? 'rgba(16,185,129,0.16)' : r.status === 'drop' ? 'rgba(239,68,68,0.16)' : 'rgba(245,158,11,0.16)',
+                                color: r.status === 'add' ? '#34d399' : r.status === 'drop' ? '#f87171' : '#fbbf24',
+                              }}
+                            >
+                              {r.status === 'add' ? '缺失' : r.status === 'drop' ? '多出' : '变更'}
+                            </span>
+                          </td>
+                          <td className="font-mono text-[11.5px]">{r.srcDef}</td>
+                          <td className="font-mono text-[11.5px] opacity-80">{r.dstDef}</td>
+                        </tr>
+                      ))}
+                      {diffReport.rows.length === 0 && (
+                        <tr>
+                          <td colSpan={4} className="py-6 text-center text-[12px] text-emerald-400">
+                            两张表字段名称、类型与可空约束完全一致
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {diffReport.ddl && (
+                  <div className="shrink-0 space-y-1.5">
+                    <div className="flex items-center justify-between text-[12px]">
+                      <span className="font-semibold">预览同步 DDL</span>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={async () => {
+                            await copyToClipboard(diffReport.ddl);
+                            pushToast({ type: 'success', title: '已复制同步 DDL' });
+                          }}
+                          className="btn-ghost px-2.5 py-1 text-[11.5px] cursor-pointer"
+                        >
+                          复制 SQL
+                        </button>
+                        <button
+                          onClick={() => {
+                            handleNewQuery(diffReport.dst.conn, diffReport.dst.dbName, diffReport.ddl);
+                            setSchemaDiff(null);
+                          }}
+                          className="btn-accent px-3 py-1 text-[11.5px] cursor-pointer"
+                        >
+                          在查询页打开
+                        </button>
+                      </div>
+                    </div>
+                    <pre className="max-h-36 overflow-auto rounded-md p-2.5 font-mono text-[11.5px] selectable" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
+                      {diffReport.ddl}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {cellPreview && (

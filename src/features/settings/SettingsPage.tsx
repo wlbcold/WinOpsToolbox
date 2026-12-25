@@ -1,12 +1,17 @@
 import React, { useEffect, useState } from 'react';
+import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import {
   Check,
   Database,
   Download,
+  ExternalLink,
   FolderOpen,
+  Lock,
   Monitor,
   Moon,
   Palette,
+  RefreshCw,
   RotateCcw,
   Shield,
   Sun,
@@ -17,7 +22,7 @@ import { api, isTauriEnv } from '@/lib/ipc';
 import { ACCENT_SWATCHES, THEME_PRESETS } from '@/lib/theme';
 import { downloadTextFile } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
-import type { AppPathsInfo, SqlCaseMode, ThemeColors, UiDensity } from '@/lib/types';
+import type { AppPathsInfo, SqlCaseMode, ThemeColors, UiDensity, UpdateCheckResult } from '@/lib/types';
 
 const COLOR_FIELDS: { key: keyof ThemeColors; label: string; desc: string }[] = [
   { key: 'accent', label: '主强调色', desc: '按钮、激活态、光标、焦点环' },
@@ -46,10 +51,102 @@ export const SettingsPage: React.FC<{ appPaths: AppPathsInfo | null }> = ({ appP
   const [importText, setImportText] = useState('');
   const [showImport, setShowImport] = useState(false);
   const [tab, setTab] = useState<'theme' | 'editor' | 'system'>('theme');
+  const [minimizeToTray, setMinimizeToTray] = useState(true);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [backupPass, setBackupPass] = useState('');
+  const [includeSecrets, setIncludeSecrets] = useState(true);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   useEffect(() => {
     setImportText('');
   }, [showImport]);
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    api
+      .getSettings()
+      .then((m) => {
+        if (m.minimize_to_tray !== undefined) {
+          setMinimizeToTray(m.minimize_to_tray !== 'false');
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleToggleTray = async (checked: boolean) => {
+    setMinimizeToTray(checked);
+    try {
+      await api.setMinimizeToTray(checked);
+      pushToast({
+        type: 'success',
+        title: checked ? '已开启关闭时最小化到托盘' : '已设为关闭窗口直接退出',
+      });
+    } catch (e) {
+      pushToast({ type: 'error', title: '保存托盘设置失败', detail: String(e) });
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await api.checkLatestRelease();
+      setUpdateResult(res);
+      pushToast({
+        type: res.hasUpdate ? 'info' : 'success',
+        title: res.hasUpdate ? `发现新版本 v${res.latestVersion}` : `当前已是最新版本 (v${res.currentVersion})`,
+      });
+    } catch (e) {
+      pushToast({ type: 'error', title: '检查更新失败', detail: String(e) });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleExportEncrypted = async () => {
+    if (backupPass.length < 4) {
+      pushToast({ type: 'warning', title: '请输入至少 4 位加密口令' });
+      return;
+    }
+    setBackupBusy(true);
+    try {
+      const bundle = await api.exportEncryptedConfig(backupPass, includeSecrets);
+      const target = await saveFileDialog({
+        defaultPath: `winops-config-${new Date().toISOString().slice(0, 10)}.winops`,
+        filters: [{ name: 'WinOps 加密配置包', extensions: ['winops', 'json'] }],
+      });
+      if (target) {
+        await api.exportQueryToFile(target, bundle);
+        pushToast({ type: 'success', title: '加密配置已导出', detail: target });
+      }
+    } catch (e) {
+      pushToast({ type: 'error', title: '导出失败', detail: String(e) });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleImportEncrypted = async () => {
+    if (!backupPass) {
+      pushToast({ type: 'warning', title: '请先输入解密口令' });
+      return;
+    }
+    const picked = await openFileDialog({
+      multiple: false,
+      filters: [{ name: 'WinOps 加密配置包', extensions: ['winops', 'json'] }],
+    });
+    if (typeof picked !== 'string') return;
+    setBackupBusy(true);
+    try {
+      const raw = await api.importSqlFile(picked);
+      const summary = await api.importEncryptedConfig(raw, backupPass);
+      pushToast({ type: 'success', title: '加密配置导入成功', detail: summary });
+    } catch (e) {
+      pushToast({ type: 'error', title: '导入失败（请核对口令与文件）', detail: String(e) });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   const handleExportTheme = () => {
     const json = JSON.stringify(theme, null, 2);
@@ -566,6 +663,118 @@ export const SettingsPage: React.FC<{ appPaths: AppPathsInfo | null }> = ({ appP
                 <Shield size={14} />
                 以管理员权限重启
               </button>
+            )}
+          </div>
+
+          <div className="surface-card flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[14px] font-semibold">系统托盘驻留</h2>
+              <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                开启后点击右上角关闭按钮将最小化到右下角系统托盘，可在托盘菜单中恢复或彻底退出。
+              </p>
+            </div>
+            <label className="flex items-center gap-2 text-[12.5px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={minimizeToTray}
+                onChange={(e) => void handleToggleTray(e.target.checked)}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+              <span>关闭时最小化到托盘</span>
+            </label>
+          </div>
+
+          <div className="surface-card space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[14px] font-semibold">加密配置迁移（.winops）</h2>
+                <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  使用 PBKDF2-HMAC-SHA256 + AES-256-CBC + HMAC-SHA256（Encrypt-then-MAC）离线加密导出/恢复数据库、SSH 与配置。
+                </p>
+              </div>
+              <Lock size={16} style={{ color: 'var(--accent)' }} />
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                type="password"
+                value={backupPass}
+                onChange={(e) => setBackupPass(e.target.value)}
+                placeholder="输入加密 / 解密口令（至少 4 位）"
+                className="input-field flex-1 min-w-[200px] px-3 py-1.5 font-mono text-[12px]"
+              />
+              <label className="flex items-center gap-1.5 text-[12px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeSecrets}
+                  onChange={(e) => setIncludeSecrets(e.target.checked)}
+                  className="h-4 w-4 accent-[var(--accent)]"
+                />
+                包含凭据密码
+              </label>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                disabled={backupBusy || !isTauriEnv()}
+                onClick={() => void handleExportEncrypted()}
+                className="btn-accent flex items-center gap-1.5 px-3.5 py-1.5 text-[12.5px] cursor-pointer disabled:opacity-50"
+              >
+                <Download size={14} /> 导出加密配置
+              </button>
+              <button
+                disabled={backupBusy || !isTauriEnv()}
+                onClick={() => void handleImportEncrypted()}
+                className="btn-ghost flex items-center gap-1.5 px-3.5 py-1.5 text-[12.5px] cursor-pointer disabled:opacity-50"
+              >
+                <Upload size={14} /> 导入加密配置
+              </button>
+            </div>
+          </div>
+
+          <div className="surface-card space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[14px] font-semibold">检查新版本</h2>
+                <p className="text-[12px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  从 GitHub Releases（wlbcold/WinOpsToolbox）查询最新安装包，无遥测上报。
+                </p>
+              </div>
+              <button
+                disabled={checkingUpdate || !isTauriEnv()}
+                onClick={() => void handleCheckUpdate()}
+                className="btn-ghost flex items-center gap-1.5 px-3.5 py-1.5 text-[12.5px] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw size={13} className={checkingUpdate ? 'animate-spin' : ''} />
+                立即检查更新
+              </button>
+            </div>
+            {updateResult && (
+              <div
+                className="rounded-md p-3 text-[12px] space-y-1.5"
+                style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    当前 <strong className="font-mono">v{updateResult.currentVersion}</strong> · 最新{' '}
+                    <strong className="font-mono" style={{ color: updateResult.hasUpdate ? 'var(--accent)' : '#34d399' }}>
+                      v{updateResult.latestVersion}
+                    </strong>
+                  </span>
+                  {updateResult.releaseUrl && (
+                    <button
+                      onClick={() => void openUrl(updateResult.releaseUrl).catch(() => {})}
+                      className="flex items-center gap-1 text-[11.5px] cursor-pointer hover:underline"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      打开 Release 页面 <ExternalLink size={12} />
+                    </button>
+                  )}
+                </div>
+                {updateResult.releaseNotes && (
+                  <pre className="max-h-36 overflow-auto whitespace-pre-wrap text-[11.5px] opacity-80 font-mono">
+                    {updateResult.releaseNotes}
+                  </pre>
+                )}
+              </div>
             )}
           </div>
         </div>

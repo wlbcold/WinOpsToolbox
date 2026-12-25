@@ -12,6 +12,7 @@ import {
   Search,
   Server,
   Settings,
+  SlidersHorizontal,
   Terminal,
 } from 'lucide-react';
 import { THEME_PRESETS } from '@/lib/theme';
@@ -69,8 +70,9 @@ export const CommandPalette: React.FC = () => {
       { id: 'nav-db', group: '页面跳转', label: '数据库与 SQL 编辑器', hint: '智能补全 / Tab 补全', icon: <Database size={15} />, run: go('database') },
       { id: 'nav-ssh', group: '页面跳转', label: '服务器 SSH & SFTP', hint: 'xterm.js 终端', icon: <Terminal size={15} />, run: go('server') },
       { id: 'nav-docker', group: '页面跳转', label: 'Docker 容器管理', hint: '容器 / 镜像 / 日志', icon: <Container size={15} />, run: go('docker') },
-      { id: 'nav-net', group: '页面跳转', label: '网络诊断工具', hint: 'Ping / DNS / TCP / HTTP', icon: <Globe size={15} />, run: go('network') },
-      { id: 'nav-dev', group: '页面跳转', label: '开发工具箱', hint: 'JSON / SQL / JWT / Base64 / 正则 / Postman', icon: <Hammer size={15} />, run: go('devtools') },
+      { id: 'net', group: '页面跳转', label: '网络诊断工具', hint: 'Ping / DNS / TCP / HTTP / SSL 证书', icon: <Globe size={15} />, run: go('network') },
+      { id: 'nav-ops', group: '页面跳转', label: 'Windows 运维套件', hint: 'Hosts / 环境变量 / 启动项 / 磁盘分析 / 日志追踪', icon: <SlidersHorizontal size={15} />, run: go('ops-tools') },
+      { id: 'nav-dev', group: '页面跳转', label: '开发工具箱', hint: '15 项工具：JSON / Diff / Cron / YAML / Hash / API', icon: <Hammer size={15} />, run: go('devtools') },
       { id: 'nav-set', group: '页面跳转', label: '设置与自定义配色', hint: '外观 / 备份 / 路径', icon: <Palette size={15} />, run: go('settings') },
     ];
     const themeActions: PaletteAction[] = THEME_PRESETS.map((p) => ({

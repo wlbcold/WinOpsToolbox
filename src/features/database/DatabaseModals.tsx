@@ -301,7 +301,7 @@ export const ConnectionModal: React.FC<ConnectionModalProps> = ({
               )}
               {servers.length > 0 && (
                 <label className="col-span-2">
-                  <span className="block mb-1 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>关联 SSH 备忘（隧道转发后续支持）</span>
+                  <span className="block mb-1 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>SSH 隧道转发（选择后自动经堡垒机本地端口转发）</span>
                   <select
                     value={form.sshServerId ?? ''}
                     onChange={(e) => setForm({ ...form, sshServerId: e.target.value })}

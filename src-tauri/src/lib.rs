@@ -10,11 +10,26 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 
 use crate::core::{hidden_command, now_iso, resolve_app_paths, AppPathsInfo, AppState, SysMonitorState};
-use crate::modules::{database, docker, kafka_client, mongo_client, mqtt_client, network, redis_client, ssh, system};
+use crate::modules::{backup, database, docker, kafka_client, mongo_client, mqtt_client, network, ops_win, redis_client, ssh, system, tunnel};
 use crate::storage::{
-    CommandFavorite, DbConnectionDto, KnownHostRecord, OperationLogItem, SaveDbConnectionInput,
-    SaveServerInput, ServerProfileDto, SqlDraftDto, SqlFavoriteDto, SqlHistoryItemDto,
+    ApiEnvDto, ApiHistoryDto, ApiRequestDto, CommandFavorite, DbConnectionDto, HostsProfileDto,
+    KnownHostRecord, OperationLogItem, SaveDbConnectionInput, SaveServerInput, ServerProfileDto,
+    SqlDraftDto, SqlFavoriteDto, SqlHistoryItemDto,
 };
+
+async fn resolve_db_dto(state: &AppState, connection_id: &str) -> Result<DbConnectionDto, String> {
+    let mut dto = {
+        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+        storage::get_db_connection(&db, connection_id)?
+    };
+    if !dto.ssh_server_id.trim().is_empty() && dto.db_type != "sqlite" {
+        let (eff_host, eff_port) =
+            tunnel::ensure_db_tunnel(&state.paths.db_path, &state.tunnels, &dto).await?;
+        dto.host = eff_host;
+        dto.port = eff_port;
+    }
+    Ok(dto)
+}
 
 #[tauri::command]
 fn get_app_paths(state: State<'_, AppState>) -> AppPathsInfo {
@@ -157,14 +172,24 @@ fn list_db_connections(state: State<'_, AppState>) -> Result<Vec<DbConnectionDto
 
 #[tauri::command]
 fn save_db_connection(state: State<'_, AppState>, conn: SaveDbConnectionInput) -> Result<DbConnectionDto, String> {
+    if let Some(ref id) = conn.id {
+        state.tunnels.close_for_conn(id);
+    }
     let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
     storage::save_db_connection(&db, conn)
 }
 
 #[tauri::command]
 fn delete_db_connection(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.tunnels.close_for_conn(&id);
     let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
     storage::delete_db_connection(&db, &id)
+}
+
+#[tauri::command]
+fn close_db_tunnel(state: State<'_, AppState>, connection_id: String) -> Result<(), String> {
+    state.tunnels.close_for_conn(&connection_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -198,15 +223,57 @@ fn create_demo_sqlite_db(state: State<'_, AppState>) -> Result<DbConnectionDto, 
 
 #[tauri::command]
 async fn test_db_connection(state: State<'_, AppState>, id: String) -> Result<String, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &id)?
+    let dto = resolve_db_dto(&state, &id).await?;
+    let pw = crate::security::load_secret(&format!("db:{id}")).unwrap_or_default();
+    let input = SaveDbConnectionInput {
+        id: Some(dto.id),
+        group_name: dto.group_name,
+        name: dto.name,
+        env_tag: dto.env_tag,
+        db_type: dto.db_type,
+        host: dto.host,
+        port: dto.port,
+        database_name: dto.database_name,
+        username: dto.username,
+        password: Some(pw),
+        ssl_mode: dto.ssl_mode,
+        read_only: dto.read_only,
+        default_limit: dto.default_limit,
+        ssh_server_id: String::new(),
     };
-    database::test_connection(&dto).await
+    database::test_connection_raw(input).await
 }
 
 #[tauri::command]
-async fn test_db_connection_raw(conn: SaveDbConnectionInput) -> Result<String, String> {
+async fn test_db_connection_raw(state: State<'_, AppState>, mut conn: SaveDbConnectionInput) -> Result<String, String> {
+    if !conn.ssh_server_id.trim().is_empty() && conn.db_type != "sqlite" {
+        let tmp_id = conn.id.clone().unwrap_or_else(|| format!("test-{}", uuid::Uuid::new_v4()));
+        let tmp_dto = DbConnectionDto {
+            id: tmp_id.clone(),
+            group_name: conn.group_name.clone(),
+            name: conn.name.clone(),
+            env_tag: conn.env_tag.clone(),
+            db_type: conn.db_type.clone(),
+            host: conn.host.clone(),
+            port: conn.port,
+            database_name: conn.database_name.clone(),
+            username: conn.username.clone(),
+            ssl_mode: conn.ssl_mode.clone(),
+            read_only: conn.read_only,
+            default_limit: conn.default_limit,
+            has_password: false,
+            ssh_server_id: conn.ssh_server_id.clone(),
+            updated_at: String::new(),
+        };
+        let (eff_host, eff_port) = tunnel::ensure_db_tunnel(&state.paths.db_path, &state.tunnels, &tmp_dto).await?;
+        conn.host = eff_host;
+        conn.port = eff_port;
+        let res = database::test_connection_raw(conn).await;
+        if tmp_id.starts_with("test-") {
+            state.tunnels.close_for_conn(&tmp_id);
+        }
+        return res;
+    }
     database::test_connection_raw(conn).await
 }
 
@@ -215,10 +282,7 @@ async fn list_databases(
     state: State<'_, AppState>,
     connection_id: String,
 ) -> Result<Vec<database::DatabaseInfo>, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     database::list_databases(&dto).await
 }
 
@@ -229,7 +293,7 @@ async fn list_db_objects(
     database_name: String,
     force_refresh: bool,
 ) -> Result<database::DatabaseObjects, String> {
-    let dto = {
+    {
         let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
         if !force_refresh {
             if let Some((json, synced_at)) = storage::load_schema_cache(&db, &connection_id, &database_name) {
@@ -240,8 +304,8 @@ async fn list_db_objects(
                 }
             }
         }
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    }
+    let dto = resolve_db_dto(&state, &connection_id).await?;
 
     let (tables, views, routines) = database::introspect_database_objects(&dto, &database_name).await?;
     let objects = database::DatabaseObjects {
@@ -270,10 +334,7 @@ async fn get_table_structure(
     database_name: String,
     table_name: String,
 ) -> Result<database::TableStructureDetail, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     database::get_table_structure(&dto, &database_name, &table_name).await
 }
 
@@ -289,10 +350,7 @@ async fn get_table_data(
     order_dir: Option<String>,
     where_filter: Option<String>,
 ) -> Result<database::TableDataResult, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     database::get_table_data(
         &dto,
         &database_name,
@@ -314,10 +372,7 @@ async fn apply_table_edits(
     table_name: String,
     batch: database::TableEditBatch,
 ) -> Result<database::ApplyEditsResult, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     let res = database::apply_table_edits(&dto, &database_name, &table_name, batch).await;
     if let Ok(db) = state.db.lock() {
         storage::record_op_log(
@@ -341,10 +396,7 @@ async fn create_database(
     charset: String,
     collation: String,
 ) -> Result<String, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     let res = database::create_database(&dto, &name, &charset, &collation).await;
     if let Ok(db) = state.db.lock() {
         storage::record_op_log(&db, "DB", &dto.env_tag, "warning", "创建数据库", &name, if res.is_ok() { "ok" } else { "error" });
@@ -358,10 +410,7 @@ async fn drop_database(
     connection_id: String,
     name: String,
 ) -> Result<String, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     let res = database::drop_database(&dto, &name).await;
     if let Ok(db) = state.db.lock() {
         storage::record_op_log(&db, "DB", &dto.env_tag, "danger", "删除数据库", &name, if res.is_ok() { "ok" } else { "error" });
@@ -378,10 +427,7 @@ async fn copy_table(
     new_name: String,
     with_data: bool,
 ) -> Result<String, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     let res = database::copy_table(&dto, &database_name, &table_name, &new_name, with_data).await;
     if let Ok(db) = state.db.lock() {
         storage::record_op_log(&db, "DB", &dto.env_tag, "warning", "复制表", &format!("{table_name} -> {new_name}"), if res.is_ok() { "ok" } else { "error" });
@@ -397,10 +443,7 @@ async fn rename_table(
     old_name: String,
     new_name: String,
 ) -> Result<String, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     let res = database::rename_table(&dto, &database_name, &old_name, &new_name).await;
     if let Ok(db) = state.db.lock() {
         storage::record_op_log(&db, "DB", &dto.env_tag, "warning", "重命名表", &format!("{old_name} -> {new_name}"), if res.is_ok() { "ok" } else { "error" });
@@ -415,10 +458,7 @@ async fn exec_ddl_statements(
     database_name: String,
     statements: Vec<String>,
 ) -> Result<String, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     let res = database::exec_ddl_statements(&dto, &database_name, statements.clone()).await;
     if let Ok(db) = state.db.lock() {
         storage::record_op_log(
@@ -443,10 +483,7 @@ async fn table_ddl_action(
     action: String,
     is_view: bool,
 ) -> Result<String, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     let res = database::table_ddl_action(&dto, &database_name, &table_name, &action, is_view).await;
     if let Ok(db) = state.db.lock() {
         storage::record_op_log(
@@ -482,10 +519,7 @@ async fn execute_sql(
     limit: i64,
     confirm_danger: bool,
 ) -> Result<database::SqlQueryResult, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
 
     let risk = database::assess_sql_risk(&dto, &sql);
     if risk.level == "blocked" {
@@ -591,10 +625,7 @@ fn export_query_to_file(file_path: String, content: String) -> Result<(), String
 // Redis commands
 #[tauri::command]
 async fn redis_list_dbs(state: State<'_, AppState>, connection_id: String) -> Result<Vec<redis_client::RedisDbInfo>, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     redis_client::list_db_counts(&dto).await
 }
 
@@ -606,11 +637,32 @@ async fn redis_scan_keys(
     pattern: String,
     limit: usize,
 ) -> Result<Vec<redis_client::RedisKeySummary>, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     redis_client::scan_keys(&dto, db_index, &pattern, limit).await
+}
+
+#[tauri::command]
+async fn redis_batch_delete_prefix(
+    state: State<'_, AppState>,
+    connection_id: String,
+    db_index: u32,
+    pattern: String,
+    dry_run: bool,
+) -> Result<Vec<String>, String> {
+    let dto = resolve_db_dto(&state, &connection_id).await?;
+    redis_client::batch_delete_prefix(&dto, db_index, &pattern, dry_run).await
+}
+
+#[tauri::command]
+async fn redis_scan_big_keys(
+    state: State<'_, AppState>,
+    connection_id: String,
+    db_index: u32,
+    pattern: String,
+    limit: usize,
+) -> Result<Vec<redis_client::RedisBigKeyItem>, String> {
+    let dto = resolve_db_dto(&state, &connection_id).await?;
+    redis_client::scan_big_keys(&dto, db_index, &pattern, limit).await
 }
 
 #[tauri::command]
@@ -620,10 +672,7 @@ async fn redis_get_key(
     db_index: u32,
     key: String,
 ) -> Result<redis_client::RedisKeyDetail, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     redis_client::get_key_detail(&dto, db_index, &key).await
 }
 
@@ -636,10 +685,7 @@ async fn redis_set_string(
     value: String,
     ttl_secs: Option<i64>,
 ) -> Result<(), String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     redis_client::set_string_key(&dto, db_index, &key, &value, ttl_secs).await
 }
 
@@ -650,10 +696,7 @@ async fn redis_delete_key(
     db_index: u32,
     key: String,
 ) -> Result<(), String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     redis_client::delete_key(&dto, db_index, &key).await
 }
 
@@ -665,10 +708,7 @@ async fn redis_set_ttl(
     key: String,
     ttl_secs: i64,
 ) -> Result<(), String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     redis_client::set_key_ttl(&dto, db_index, &key, ttl_secs).await
 }
 
@@ -682,10 +722,7 @@ async fn redis_edit_collection(
     field: String,
     value: String,
 ) -> Result<(), String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     redis_client::edit_collection_item(&dto, db_index, &key, &op, &field, &value).await
 }
 
@@ -696,10 +733,7 @@ async fn redis_exec_command(
     db_index: u32,
     command: String,
 ) -> Result<String, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     redis_client::exec_command(&dto, db_index, &command).await
 }
 
@@ -711,10 +745,7 @@ async fn mqtt_connect(
     connection_id: String,
     client_id: Option<String>,
 ) -> Result<(), String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     mqtt_client::connect(app, &state, &dto, client_id).await
 }
 
@@ -762,10 +793,7 @@ async fn mqtt_publish(
 // MongoDB commands
 #[tauri::command]
 async fn mongo_list_dbs(state: State<'_, AppState>, connection_id: String) -> Result<Vec<mongo_client::MongoDbInfo>, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     mongo_client::list_databases(&dto).await
 }
 
@@ -775,10 +803,7 @@ async fn mongo_list_collections(
     connection_id: String,
     database_name: String,
 ) -> Result<Vec<mongo_client::MongoCollectionInfo>, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     mongo_client::list_collections(&dto, &database_name).await
 }
 
@@ -793,10 +818,7 @@ async fn mongo_find_docs(
     skip: u64,
     limit: i64,
 ) -> Result<mongo_client::MongoFindResult, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     mongo_client::find_docs(&dto, &database_name, &collection, &filter_json, &sort_json, skip, limit).await
 }
 
@@ -808,10 +830,7 @@ async fn mongo_insert_doc(
     collection: String,
     doc_json: String,
 ) -> Result<String, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     mongo_client::insert_doc(&dto, &database_name, &collection, &doc_json).await
 }
 
@@ -824,10 +843,7 @@ async fn mongo_update_doc(
     id_json: String,
     new_doc_json: String,
 ) -> Result<u64, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     mongo_client::update_doc(&dto, &database_name, &collection, &id_json, &new_doc_json).await
 }
 
@@ -839,10 +855,7 @@ async fn mongo_delete_doc(
     collection: String,
     id_json: String,
 ) -> Result<u64, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     mongo_client::delete_doc(&dto, &database_name, &collection, &id_json).await
 }
 
@@ -853,10 +866,7 @@ async fn mongo_drop_collection(
     database_name: String,
     collection: String,
 ) -> Result<(), String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     mongo_client::drop_collection(&dto, &database_name, &collection).await
 }
 
@@ -867,10 +877,7 @@ async fn mongo_run_command(
     database_name: String,
     cmd_json: String,
 ) -> Result<serde_json::Value, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     mongo_client::run_command(&dto, &database_name, &cmd_json).await
 }
 
@@ -880,10 +887,7 @@ async fn kafka_list_topics(
     state: State<'_, AppState>,
     connection_id: String,
 ) -> Result<Vec<kafka_client::KafkaTopicInfo>, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     kafka_client::list_topics(&dto).await
 }
 
@@ -893,10 +897,7 @@ async fn kafka_topic_partitions(
     connection_id: String,
     topic: String,
 ) -> Result<Vec<kafka_client::KafkaPartitionInfo>, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     kafka_client::topic_partitions(&dto, &topic).await
 }
 
@@ -910,10 +911,7 @@ async fn kafka_fetch_messages(
     start_offset: i64,
     limit: usize,
 ) -> Result<Vec<kafka_client::KafkaMessageRecord>, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     kafka_client::fetch_messages(&dto, &topic, partition, &offset_mode, start_offset, limit).await
 }
 
@@ -927,10 +925,7 @@ async fn kafka_produce_message(
     value: String,
     headers: Vec<(String, String)>,
 ) -> Result<i64, String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     kafka_client::produce_message(&dto, &topic, partition, &key, &value, headers).await
 }
 
@@ -942,10 +937,7 @@ async fn kafka_create_topic(
     partitions: i32,
     replication_factor: i16,
 ) -> Result<(), String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     kafka_client::create_topic(&dto, &name, partitions, replication_factor).await
 }
 
@@ -955,10 +947,7 @@ async fn kafka_delete_topic(
     connection_id: String,
     name: String,
 ) -> Result<(), String> {
-    let dto = {
-        let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
-        storage::get_db_connection(&db, &connection_id)?
-    };
+    let dto = resolve_db_dto(&state, &connection_id).await?;
     kafka_client::delete_topic(&dto, &name).await
 }
 
@@ -1194,13 +1183,273 @@ async fn net_traceroute(host: String) -> Result<String, String> {
 
 #[tauri::command]
 async fn net_http_request(
+    state: State<'_, AppState>,
     url: String,
     method: String,
     headers: Vec<(String, String)>,
     body: Option<String>,
     timeout_secs: u64,
+    insecure_tls: Option<bool>,
+    multipart_fields: Option<Vec<network::MultipartField>>,
+    record_history: Option<bool>,
+    request_json: Option<String>,
 ) -> Result<network::HttpFullResponse, String> {
-    network::run_http_request(url, method, headers, body, timeout_secs).await
+    let res = network::run_http_request(
+        url.clone(),
+        method.clone(),
+        headers,
+        body,
+        timeout_secs,
+        insecure_tls.unwrap_or(false),
+        multipart_fields.unwrap_or_default(),
+    )
+    .await?;
+    if record_history.unwrap_or(true) {
+        if let Ok(db) = state.db.lock() {
+            storage::record_api_history(
+                &db,
+                &method,
+                &url,
+                res.status_code,
+                res.latency_ms as i64,
+                request_json.as_deref().unwrap_or("{}"),
+            );
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn net_inspect_tls_cert(host: String, port: u16) -> Result<network::TlsCertInfo, String> {
+    network::inspect_tls_cert(host, port).await
+}
+
+// Windows Ops Suite commands
+#[tauri::command]
+fn hosts_read_file() -> Result<String, String> {
+    ops_win::read_hosts_file()
+}
+
+#[tauri::command]
+fn hosts_write_file(state: State<'_, AppState>, content: String) -> Result<String, String> {
+    ops_win::write_hosts_file(&state.paths.backups_dir, &content)
+}
+
+#[tauri::command]
+fn hosts_list_backups(state: State<'_, AppState>) -> Result<Vec<ops_win::HostsBackupItem>, String> {
+    ops_win::list_hosts_backups(&state.paths.backups_dir)
+}
+
+#[tauri::command]
+fn hosts_read_backup(path: String) -> Result<String, String> {
+    ops_win::read_hosts_backup(&path)
+}
+
+#[tauri::command]
+fn hosts_list_profiles(state: State<'_, AppState>) -> Result<Vec<HostsProfileDto>, String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::list_hosts_profiles(&db)
+}
+
+#[tauri::command]
+fn hosts_save_profile(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    content: String,
+    enabled: bool,
+) -> Result<HostsProfileDto, String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::save_hosts_profile(&db, id, name, content, enabled)
+}
+
+#[tauri::command]
+fn hosts_delete_profile(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::delete_hosts_profile(&db, &id)
+}
+
+#[tauri::command]
+async fn env_list_vars() -> Result<Vec<ops_win::EnvVarEntry>, String> {
+    tokio::task::spawn_blocking(ops_win::list_env_vars).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn env_set_var(scope: String, name: String, value: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || ops_win::set_env_var(&scope, &name, &value)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn env_delete_var(scope: String, name: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || ops_win::delete_env_var(&scope, &name)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn env_check_paths(paths: Vec<String>) -> Vec<(String, bool)> {
+    ops_win::check_paths_exist(paths)
+}
+
+#[tauri::command]
+async fn startup_list_items() -> Result<Vec<ops_win::StartupItem>, String> {
+    tokio::task::spawn_blocking(ops_win::list_startup_items).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn startup_remove_item(location: String, name: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || ops_win::remove_startup_item(&location, &name)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn tasks_list() -> Result<Vec<ops_win::ScheduledTaskItem>, String> {
+    tokio::task::spawn_blocking(ops_win::list_scheduled_tasks).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn disk_scan_usage(root: String) -> Result<Vec<ops_win::DiskUsageNode>, String> {
+    tokio::task::spawn_blocking(move || ops_win::scan_disk_usage(&root)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn log_read_tail(file_path: String, from_offset: Option<u64>, max_bytes: usize) -> Result<ops_win::LogTailChunk, String> {
+    ops_win::read_log_tail(&file_path, from_offset, max_bytes)
+}
+
+// API Client SQLite commands
+#[tauri::command]
+fn api_list_envs(state: State<'_, AppState>) -> Result<Vec<ApiEnvDto>, String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::list_api_envs(&db)
+}
+
+#[tauri::command]
+fn api_save_env(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    vars_json: String,
+    is_active: bool,
+) -> Result<ApiEnvDto, String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::save_api_env(&db, id, name, vars_json, is_active)
+}
+
+#[tauri::command]
+fn api_delete_env(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::delete_api_env(&db, &id)
+}
+
+#[tauri::command]
+fn api_list_requests(state: State<'_, AppState>) -> Result<Vec<ApiRequestDto>, String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::list_api_requests(&db)
+}
+
+#[tauri::command]
+fn api_save_request(state: State<'_, AppState>, req: ApiRequestDto) -> Result<ApiRequestDto, String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::save_api_request(&db, req)
+}
+
+#[tauri::command]
+fn api_delete_request(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::delete_api_request(&db, &id)
+}
+
+#[tauri::command]
+fn api_list_history(state: State<'_, AppState>, limit: i64) -> Result<Vec<ApiHistoryDto>, String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::list_api_history(&db, limit)
+}
+
+#[tauri::command]
+fn api_clear_history(state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::clear_api_history(&db)
+}
+
+// Update checker & Encrypted backup & Tray setting
+#[tauri::command]
+async fn check_latest_release(state: State<'_, AppState>) -> Result<backup::UpdateCheckResult, String> {
+    backup::check_latest_release(&state.paths.app_version).await
+}
+
+#[tauri::command]
+fn export_encrypted_config(
+    state: State<'_, AppState>,
+    passphrase: String,
+    include_secrets: bool,
+) -> Result<String, String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    backup::export_encrypted_config(&db, &passphrase, include_secrets)
+}
+
+#[tauri::command]
+fn import_encrypted_config(
+    state: State<'_, AppState>,
+    bundle_json: String,
+    passphrase: String,
+) -> Result<String, String> {
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    backup::import_encrypted_config(&db, &bundle_json, &passphrase)
+}
+
+#[tauri::command]
+fn set_minimize_to_tray(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    state.minimize_to_tray.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    let db = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::save_setting(&db, "minimize_to_tray", if enabled { "true" } else { "false" })
+}
+
+#[tauri::command]
+fn import_sql_file(file_path: String) -> Result<String, String> {
+    std::fs::read_to_string(&file_path).map_err(|e| format!("读取 SQL 文件失败: {e}"))
+}
+
+#[tauri::command]
+async fn export_table_sql_dump(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database_name: String,
+    table_name: String,
+    file_path: String,
+) -> Result<u64, String> {
+    let dto = resolve_db_dto(&state, &connection_id).await?;
+    let structure = database::get_table_structure(&dto, &database_name, &table_name).await?;
+    let data = database::get_table_data(&dto, &database_name, &table_name, 1, 2000, None, None, None).await?;
+    let mut out = String::new();
+    out.push_str(&format!("-- WinOps Toolbox SQL Dump: {database_name}.{table_name}\n\n"));
+    if !structure.ddl.is_empty() {
+        out.push_str(&structure.ddl);
+        if !structure.ddl.trim_end().ends_with(';') {
+            out.push(';');
+        }
+        out.push_str("\n\n");
+    }
+    let cols = data
+        .columns
+        .iter()
+        .map(|c| database::quote_ident(&dto.db_type, &c.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let q_tbl = database::quote_ident(&dto.db_type, &table_name);
+    for row in &data.rows {
+        let vals = row
+            .iter()
+            .map(|v| match v {
+                serde_json::Value::Null => "NULL".to_string(),
+                serde_json::Value::Bool(b) => if *b { "1" } else { "0" }.to_string(),
+                serde_json::Value::Number(n) => n.to_string(),
+                serde_json::Value::String(s) => format!("'{}'", s.replace('\'', "''")),
+                other => format!("'{}'", other.to_string().replace('\'', "''")),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("INSERT INTO {q_tbl} ({cols}) VALUES ({vals});\n"));
+    }
+    std::fs::write(&file_path, out).map_err(|e| format!("写入导出文件失败: {e}"))?;
+    Ok(data.rows.len() as u64)
 }
 
 #[tauri::command]
@@ -1219,6 +1468,11 @@ pub fn run() {
         .try_init();
 
     let conn = storage::init_database(&paths).expect("初始化本地 SQLite 数据库失败");
+    let initial_tray = storage::get_settings(&conn)
+        .ok()
+        .and_then(|m| m.get("minimize_to_tray").cloned())
+        .map(|v| v != "false")
+        .unwrap_or(true);
 
     let app_state = AppState {
         paths,
@@ -1226,18 +1480,90 @@ pub fn run() {
         monitor: Mutex::new(SysMonitorState::new()),
         ssh_sessions: Mutex::new(HashMap::new()),
         mqtt_sessions: Mutex::new(HashMap::new()),
+        tunnels: tunnel::TunnelManager::default(),
+        minimize_to_tray: std::sync::atomic::AtomicBool::new(initial_tray),
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
+                let _ = w.unminimize();
                 let _ = w.set_focus();
             }
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(app_state)
+        .setup(|app| {
+            use tauri::menu::{MenuBuilder, MenuItem};
+            use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+            let show_item = MenuItem::with_id(app, "show", "显示 WinOps Toolbox", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
+            let menu = MenuBuilder::new(app)
+                .item(&show_item)
+                .separator()
+                .item(&quit_item)
+                .build()?;
+
+            if let Some(icon) = app.default_window_icon() {
+                let _tray = TrayIconBuilder::with_id("winops-tray")
+                    .tooltip("WinOps Toolbox")
+                    .icon(icon.clone())
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "show" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        "quit" => {
+                            if let Some(st) = app.try_state::<AppState>() {
+                                st.tunnels.close_all();
+                            }
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            if let Some(w) = tray.app_handle().get_webview_window("main") {
+                                if w.is_visible().unwrap_or(false) {
+                                    let _ = w.hide();
+                                } else {
+                                    let _ = w.show();
+                                    let _ = w.unminimize();
+                                    let _ = w.set_focus();
+                                }
+                            }
+                        }
+                    })
+                    .build(app)?;
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let hide = window
+                    .app_handle()
+                    .try_state::<AppState>()
+                    .map(|st| st.minimize_to_tray.load(std::sync::atomic::Ordering::Relaxed))
+                    .unwrap_or(false);
+                if hide {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_app_paths,
             get_settings,
@@ -1255,6 +1581,7 @@ pub fn run() {
             list_db_connections,
             save_db_connection,
             delete_db_connection,
+            close_db_tunnel,
             create_demo_sqlite_db,
             test_db_connection,
             test_db_connection_raw,
@@ -1281,6 +1608,8 @@ pub fn run() {
             export_query_to_file,
             redis_list_dbs,
             redis_scan_keys,
+            redis_batch_delete_prefix,
+            redis_scan_big_keys,
             redis_get_key,
             redis_set_string,
             redis_delete_key,
@@ -1342,6 +1671,37 @@ pub fn run() {
             net_traceroute,
             net_http_request,
             net_http_probe,
+            net_inspect_tls_cert,
+            hosts_read_file,
+            hosts_write_file,
+            hosts_list_backups,
+            hosts_read_backup,
+            hosts_list_profiles,
+            hosts_save_profile,
+            hosts_delete_profile,
+            env_list_vars,
+            env_set_var,
+            env_delete_var,
+            env_check_paths,
+            startup_list_items,
+            startup_remove_item,
+            tasks_list,
+            disk_scan_usage,
+            log_read_tail,
+            api_list_envs,
+            api_save_env,
+            api_delete_env,
+            api_list_requests,
+            api_save_request,
+            api_delete_request,
+            api_list_history,
+            api_clear_history,
+            check_latest_release,
+            export_encrypted_config,
+            import_encrypted_config,
+            set_minimize_to_tray,
+            import_sql_file,
+            export_table_sql_dump,
         ])
         .run(tauri::generate_context!())
         .expect("启动 WinOps Toolbox 失败");

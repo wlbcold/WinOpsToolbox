@@ -5,6 +5,8 @@ import {
   Copy,
   Edit3,
   Leaf,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   Plus,
   RefreshCw,
@@ -19,6 +21,22 @@ import { copyToClipboard, formatBytes } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
 import type { DbConnection, MongoCollectionInfo, MongoDbInfo } from '@/lib/types';
 
+function formatJsonCompactMongo(value: unknown, indent = 0): string {
+  const pad = '  '.repeat(indent);
+  const childPad = '  '.repeat(indent + 1);
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    if (value.every((v) => v === null || typeof v !== 'object')) {
+      return `[${value.map((v) => JSON.stringify(v)).join(', ')}]`;
+    }
+    return `[\n${value.map((v) => `${childPad}${formatJsonCompactMongo(v, indent + 1)}`).join(',\n')}\n${pad}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length === 0) return '{}';
+  return `{\n${entries.map(([k, v]) => `${childPad}${JSON.stringify(k)}: ${formatJsonCompactMongo(v, indent + 1)}`).join(',\n')}\n${pad}}`;
+}
+
 interface MongoWorkbenchProps {
   connection: DbConnection;
 }
@@ -30,6 +48,8 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
   const [collections, setCollections] = useState<MongoCollectionInfo[]>([]);
   const [activeColl, setActiveColl] = useState('');
   const [loading, setLoading] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [compactJson, setCompactJson] = useState(true);
   const collListResize = useResizableWidth('winops_mongo_colls_width_v1', 220, 160, 520, 'left');
 
   const [filterJson, setFilterJson] = useState('{}');
@@ -223,6 +243,14 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
       {/* Header Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 shrink-0" style={{ background: 'var(--bg-elevated)', borderBottom: '1px solid var(--border)' }}>
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setSidebarOpen((v) => !v)}
+            className="btn-ghost p-1 cursor-pointer shrink-0"
+            title={sidebarOpen ? '收起集合列表' : '展开集合列表'}
+            style={{ color: !sidebarOpen ? 'var(--accent)' : undefined }}
+          >
+            {sidebarOpen ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
+          </button>
           <Leaf size={14} className="text-emerald-400" />
           <span className="text-[13px] font-semibold">{connection.name}</span>
           <span className="font-mono text-[11px] opacity-65">{connection.host}:{connection.port}</span>
@@ -261,6 +289,14 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
             </button>
           )}
           <button
+            onClick={() => setCompactJson((v) => !v)}
+            className="btn-ghost px-2 py-1 text-[11px] cursor-pointer"
+            style={{ color: compactJson ? 'var(--accent)' : undefined }}
+            title="切换紧凑数组展示"
+          >
+            {compactJson ? '紧凑 JSON' : '展开 JSON'}
+          </button>
+          <button
             onClick={() => setShowConsole((v) => !v)}
             className="btn-ghost flex items-center gap-1 px-2.5 py-1 text-[11.5px] cursor-pointer"
             style={{ color: showConsole ? 'var(--accent)' : undefined, borderColor: showConsole ? 'var(--accent)' : undefined }}
@@ -276,6 +312,8 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
       {/* Main Split */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {/* Collections Sidebar */}
+        {sidebarOpen && (
+        <>
         <aside className="flex shrink-0 flex-col min-h-0" style={{ width: collListResize.width, background: 'var(--bg-sidebar)' }}>
           <div className="px-3 py-2 text-[11.5px] font-semibold" style={{ borderBottom: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
             集合列表 ({collections.length})
@@ -319,6 +357,8 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
           onDoubleClick={collListResize.reset}
           title="左右拖拽调整集合列表宽度（双击恢复默认）"
         />
+        </>
+        )}
 
         {/* Docs Workspace */}
         <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
@@ -363,7 +403,7 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
               </div>
             ) : (
               docs.map((doc, idx) => {
-                const jsonStr = JSON.stringify(doc, null, 2);
+                const jsonStr = compactJson ? formatJsonCompactMongo(doc) : JSON.stringify(doc, null, 2);
                 const idLabel = doc._id !== undefined ? JSON.stringify(doc._id) : `#${(page - 1) * pageSize + idx + 1}`;
                 return (
                   <div

@@ -236,6 +236,14 @@ pub async fn run_traceroute(host: String) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultipartField {
+    pub name: String,
+    pub value: String,
+    pub is_file: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpFullResponse {
@@ -254,6 +262,8 @@ pub async fn run_http_request(
     headers: Vec<(String, String)>,
     body: Option<String>,
     timeout_secs: u64,
+    insecure_tls: bool,
+    multipart_fields: Vec<MultipartField>,
 ) -> Result<HttpFullResponse, String> {
     let target = url.trim();
     if target.is_empty() {
@@ -261,18 +271,41 @@ pub async fn run_http_request(
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(timeout_secs.clamp(2, 120)))
+        .danger_accept_invalid_certs(insecure_tls)
         .build()
         .map_err(|e| e.to_string())?;
     let m = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
         .map_err(|_| format!("不支持的 HTTP 方法: {method}"))?;
     let mut req = client.request(m, target);
+    let has_multipart = !multipart_fields.is_empty();
     for (k, v) in headers {
         let key = k.trim();
-        if !key.is_empty() {
+        if !key.is_empty() && !(has_multipart && key.eq_ignore_ascii_case("content-type")) {
             req = req.header(key, v);
         }
     }
-    if let Some(b) = body {
+    if has_multipart {
+        let mut form = reqwest::multipart::Form::new();
+        for f in multipart_fields {
+            if f.name.trim().is_empty() {
+                continue;
+            }
+            if f.is_file {
+                let bytes = std::fs::read(&f.value)
+                    .map_err(|e| format!("读取上传文件失败 {}: {e}", f.value))?;
+                let fname = std::path::Path::new(&f.value)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file.bin")
+                    .to_string();
+                let part = reqwest::multipart::Part::bytes(bytes).file_name(fname);
+                form = form.part(f.name, part);
+            } else {
+                form = form.text(f.name, f.value);
+            }
+        }
+        req = req.multipart(form);
+    } else if let Some(b) = body {
         if !b.is_empty() {
             req = req.body(b);
         }
@@ -309,6 +342,140 @@ pub async fn run_http_request(
             error: e.to_string(),
         }),
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TlsCertInfo {
+    pub host: String,
+    pub port: u16,
+    pub subject: String,
+    pub issuer: String,
+    pub serial: String,
+    pub not_before: String,
+    pub not_after: String,
+    pub days_remaining: i64,
+    pub is_expired: bool,
+    pub signature_algorithm: String,
+    pub san_names: Vec<String>,
+    pub chain_length: usize,
+    pub tls_version: String,
+}
+
+struct CaptureCertVerifier {
+    certs: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+}
+
+impl rustls21::client::ServerCertVerifier for CaptureCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls21::Certificate,
+        intermediates: &[rustls21::Certificate],
+        _server_name: &rustls21::ServerName,
+        _scts: &mut dyn Iterator<Item = &[u8]>,
+        _ocsp_response: &[u8],
+        _now: std::time::SystemTime,
+    ) -> Result<rustls21::client::ServerCertVerified, rustls21::Error> {
+        if let Ok(mut guard) = self.certs.lock() {
+            guard.clear();
+            guard.push(end_entity.0.clone());
+            for ic in intermediates {
+                guard.push(ic.0.clone());
+            }
+        }
+        Ok(rustls21::client::ServerCertVerified::assertion())
+    }
+}
+
+pub async fn inspect_tls_cert(host: String, port: u16) -> Result<TlsCertInfo, String> {
+    use std::sync::{Arc, Mutex};
+    use x509_parser::prelude::*;
+
+    let h = host
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let (clean_host, eff_port) = if let Some((a, b)) = h.rsplit_once(':') {
+        (a.to_string(), b.parse::<u16>().unwrap_or(if port == 0 { 443 } else { port }))
+    } else {
+        (h, if port == 0 { 443 } else { port })
+    };
+    if clean_host.is_empty() {
+        return Err("域名或主机不能为空".to_string());
+    }
+
+    let captured = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let cfg = rustls21::ClientConfig::builder()
+        .with_safe_defaults()
+        .with_custom_certificate_verifier(Arc::new(CaptureCertVerifier {
+            certs: captured.clone(),
+        }))
+        .with_no_client_auth();
+    let connector = tokio_rustls24::TlsConnector::from(Arc::new(cfg));
+    let tcp = tokio::time::timeout(
+        Duration::from_secs(8),
+        tokio::net::TcpStream::connect((clean_host.as_str(), eff_port)),
+    )
+    .await
+    .map_err(|_| format!("连接 {clean_host}:{eff_port} 超时"))?
+    .map_err(|e| format!("TCP 连接失败: {e}"))?;
+    let server_name = rustls21::ServerName::try_from(clean_host.as_str())
+        .map_err(|_| format!("无效的主机名/IP: {clean_host}"))?;
+    let tls_stream = tokio::time::timeout(Duration::from_secs(8), connector.connect(server_name, tcp))
+        .await
+        .map_err(|_| "TLS 握手超时".to_string())?
+        .map_err(|e| format!("TLS 握手失败: {e}"))?;
+    let tls_version = format!("{:?}", tls_stream.get_ref().1.protocol_version().unwrap_or(rustls21::ProtocolVersion::TLSv1_3));
+
+    let certs = captured.lock().map_err(|_| "锁异常".to_string())?.clone();
+    let leaf = certs.first().ok_or_else(|| "服务端未返回证书".to_string())?;
+    let (_, x509) = parse_x509_certificate(leaf).map_err(|e| format!("解析 X.509 证书失败: {e}"))?;
+
+    let nb = x509.validity().not_before.timestamp();
+    let na = x509.validity().not_after.timestamp();
+    let now_ts = chrono::Utc::now().timestamp();
+    let days_remaining = (na - now_ts) / 86_400;
+
+    let mut san_names = Vec::new();
+    if let Ok(Some(san)) = x509.subject_alternative_name() {
+        for g in &san.value.general_names {
+            match g {
+                GeneralName::DNSName(d) => san_names.push(d.to_string()),
+                GeneralName::IPAddress(ip) => {
+                    if ip.len() == 4 {
+                        san_names.push(format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let fmt_ts = |ts: i64| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp(ts, 0)
+            .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_else(|| ts.to_string())
+    };
+
+    Ok(TlsCertInfo {
+        host: clean_host,
+        port: eff_port,
+        subject: x509.subject().to_string(),
+        issuer: x509.issuer().to_string(),
+        serial: x509.raw_serial_as_string(),
+        not_before: fmt_ts(nb),
+        not_after: fmt_ts(na),
+        days_remaining,
+        is_expired: na < now_ts,
+        signature_algorithm: x509.signature_algorithm.algorithm.to_id_string(),
+        san_names,
+        chain_length: certs.len(),
+        tls_version,
+    })
 }
 
 pub async fn run_http_probe(url: String, method: String) -> Result<HttpProbeResult, String> {

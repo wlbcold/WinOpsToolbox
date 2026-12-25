@@ -1,6 +1,6 @@
 [package]
 name = "winops-toolbox"
-version = "1.0.2"
+version = "1.1.0"
 description = "Windows 单机本地综合运维与数据库工具箱"
 authors = ["WinOps"]
 edition = "2021"
@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
@@ -31,7 +31,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 keyring = { version = "3", features = ["windows-native"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
 regex = "1"
 russh = { version = "0.50", features = ["flate2"] }
 russh-sftp = "2.1"
@@ -44,6 +44,16 @@ mongodb = { version = "2.8", default-features = false, features = ["tokio-runtim
 rskafka = { version = "0.5", features = ["transport-tls"] }
 rustls21 = { package = "rustls", version = "0.21", features = ["dangerous_configuration"] }
 webpki_roots25 = { package = "webpki-roots", version = "0.25" }
+tokio-rustls24 = { package = "tokio-rustls", version = "0.24" }
+x509-parser = "0.16"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+hmac = "0.12"
+pbkdf2 = { version = "0.12", features = ["simple"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
 
 [profile.release]
 codegen-units = 1

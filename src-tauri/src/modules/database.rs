@@ -990,6 +990,7 @@ pub async fn test_connection_raw(input: SaveDbConnectionInput) -> Result<String,
     }
 }
 
+#[allow(dead_code)]
 pub async fn test_connection(conn: &DbConnectionDto) -> Result<String, String> {
     let pw = security::load_secret(&format!("db:{}", conn.id)).unwrap_or_default();
     let input = SaveDbConnectionInput {

@@ -18,6 +18,7 @@ export type ServerFormState = Partial<ServerProfile> & { password?: string };
 interface ServerModalProps {
   initial: ServerFormState;
   existingGroups: string[];
+  servers: ServerProfile[];
   onClose: () => void;
   onSave: (form: ServerFormState, connectNow: boolean) => Promise<void>;
 }
@@ -25,6 +26,7 @@ interface ServerModalProps {
 export const ServerModal: React.FC<ServerModalProps> = ({
   initial,
   existingGroups,
+  servers,
   onClose,
   onSave,
 }) => {
@@ -64,6 +66,7 @@ export const ServerModal: React.FC<ServerModalProps> = ({
         keyPath: form.keyPath || '',
         password: form.password || undefined,
         notes: form.notes || '',
+        jumpServerId: form.jumpServerId || '',
       });
       setTestResult({ ok: true, msg });
     } catch (e) {
@@ -232,6 +235,26 @@ export const ServerModal: React.FC<ServerModalProps> = ({
                 {showPw ? <EyeOff size={14} /> : <Eye size={14} />}
               </button>
             </div>
+          </label>
+
+          <label className="col-span-2">
+            <span className="block mb-1 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+              跳板机 (ProxyJump，可选 — 最大支持 3 跳级联)
+            </span>
+            <select
+              value={form.jumpServerId ?? ''}
+              onChange={(e) => setForm({ ...form, jumpServerId: e.target.value })}
+              className="input-field w-full px-3 py-1.5"
+            >
+              <option value="">直连（不经过跳板机）</option>
+              {servers
+                .filter((s) => s.id !== form.id)
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.username}@{s.host}:{s.port})
+                  </option>
+                ))}
+            </select>
           </label>
 
           <label className="col-span-2">

@@ -1,17 +1,20 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Container,
+  Copy,
   Download,
   FileText,
   Play,
   RefreshCw,
   RotateCw,
+  Search,
   Square,
   Trash2,
   X,
 } from 'lucide-react';
 import { EmptyState, SectionHeader } from '@/components/Common';
 import { api, isTauriEnv } from '@/lib/ipc';
+import { copyToClipboard } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
 import type { DockerContainer, DockerImage, DockerStatus } from '@/lib/types';
 
@@ -21,9 +24,18 @@ export const DockerPage: React.FC = () => {
   const [containers, setContainers] = useState<DockerContainer[]>([]);
   const [images, setImages] = useState<DockerImage[]>([]);
   const [tab, setTab] = useState<'containers' | 'images'>('containers');
+  const [search, setSearch] = useState('');
   const [pullName, setPullName] = useState('');
-  const [logsModal, setLogsModal] = useState<{ title: string; text: string; filter: string } | null>(null);
+  const [logsModal, setLogsModal] = useState<{ id: string; title: string; text: string; filter: string } | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLogsModal(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const load = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -69,11 +81,34 @@ export const DockerPage: React.FC = () => {
   const handleLogs = async (c: DockerContainer) => {
     try {
       const text = await api.getDockerContainerLogs(c.id, 300);
-      setLogsModal({ title: `${c.names} 日志`, text, filter: '' });
+      setLogsModal({ id: c.id, title: `${c.names} 日志`, text, filter: '' });
     } catch (e) {
       pushToast({ type: 'error', title: '获取日志失败', detail: String(e) });
     }
   };
+
+  const filteredContainers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return containers;
+    return containers.filter(
+      (c) =>
+        c.names.toLowerCase().includes(q) ||
+        c.image.toLowerCase().includes(q) ||
+        c.ports.toLowerCase().includes(q) ||
+        (c.composeProject || '').toLowerCase().includes(q),
+    );
+  }, [containers, search]);
+
+  const filteredImages = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return images;
+    return images.filter(
+      (i) =>
+        i.repository.toLowerCase().includes(q) ||
+        i.tag.toLowerCase().includes(q) ||
+        i.id.toLowerCase().includes(q),
+    );
+  }, [images, search]);
 
   const handlePull = async () => {
     if (!pullName.trim()) return;
@@ -137,19 +172,42 @@ export const DockerPage: React.FC = () => {
                 镜像 ({images.length})
               </button>
             </div>
-            {tab === 'images' && (
-              <div className="flex gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
                 <input
-                  value={pullName}
-                  onChange={(e) => setPullName(e.target.value)}
-                  placeholder="镜像名，如 nginx:alpine"
-                  className="input-field w-56 px-3 py-1.5 font-mono text-[12px]"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={tab === 'containers' ? '筛选容器 / 镜像 / 端口...' : '筛选镜像 / 标签 / ID...'}
+                  className="input-field w-48 pl-8 pr-7 py-1.5 text-[12px]"
                 />
-                <button onClick={() => void handlePull()} className="btn-accent flex items-center gap-1 px-3 py-1.5 text-[12px] cursor-pointer">
-                  <Download size={13} /> 拉取
-                </button>
+                {search && (
+                  <button
+                    onClick={() => setSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer"
+                    title="清空"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
               </div>
-            )}
+              {tab === 'images' && (
+                <div className="flex gap-2">
+                  <input
+                    value={pullName}
+                    onChange={(e) => setPullName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handlePull();
+                    }}
+                    placeholder="镜像名，如 nginx:alpine"
+                    className="input-field w-52 px-3 py-1.5 font-mono text-[12px]"
+                  />
+                  <button onClick={() => void handlePull()} className="btn-accent flex items-center gap-1 px-3 py-1.5 text-[12px] cursor-pointer">
+                    <Download size={13} /> 拉取
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="surface-card flex flex-1 min-h-0 flex-col overflow-hidden p-0">
@@ -167,7 +225,7 @@ export const DockerPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {containers.map((c) => {
+                  {filteredContainers.map((c) => {
                     const running = c.state.toLowerCase() === 'running';
                     return (
                       <tr key={c.id}>
@@ -228,7 +286,7 @@ export const DockerPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {images.map((img) => (
+                  {filteredImages.map((img) => (
                     <tr key={img.id + img.tag}>
                       <td className="font-mono font-medium">{img.repository}</td>
                       <td className="font-mono text-[11.5px]" style={{ color: 'var(--accent)' }}>{img.tag}</td>
@@ -277,15 +335,35 @@ export const DockerPage: React.FC = () => {
             style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-lg)' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-3 mb-2">
-              <h3 className="text-[14px] font-semibold font-mono">{logsModal.title}</h3>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <h3 className="text-[14px] font-semibold font-mono truncate flex-1">{logsModal.title}</h3>
               <input
                 value={logsModal.filter}
                 onChange={(e) => setLogsModal({ ...logsModal, filter: e.target.value })}
                 placeholder="关键字过滤..."
-                className="input-field w-56 px-2.5 py-1 text-[12px]"
+                className="input-field w-48 px-2.5 py-1 text-[12px]"
               />
-              <button onClick={() => setLogsModal(null)} className="cursor-pointer"><X size={16} /></button>
+              <button
+                onClick={async () => {
+                  const text = await api.getDockerContainerLogs(logsModal.id, 300);
+                  setLogsModal({ ...logsModal, text });
+                }}
+                className="btn-ghost p-1.5 cursor-pointer"
+                title="刷新日志"
+              >
+                <RefreshCw size={13} />
+              </button>
+              <button
+                onClick={async () => {
+                  await copyToClipboard(logsModal.text);
+                  pushToast({ type: 'success', title: '已复制容器日志' });
+                }}
+                className="btn-ghost p-1.5 cursor-pointer"
+                title="复制全部日志"
+              >
+                <Copy size={13} />
+              </button>
+              <button onClick={() => setLogsModal(null)} className="cursor-pointer p-1"><X size={16} /></button>
             </div>
             <pre
               className="flex-1 overflow-auto rounded-md p-3 font-mono text-[11.5px] selectable whitespace-pre-wrap"

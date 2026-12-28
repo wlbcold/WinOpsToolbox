@@ -12,6 +12,7 @@ import {
   Square,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
 import { AreaChart } from '@/components/AreaChart';
 import { EmptyState, SectionHeader } from '@/components/Common';
@@ -195,7 +196,7 @@ export const ProcessesPage: React.FC = () => {
   const { pushToast, confirm, focusPid, clearFocusPid } = useAppStore();
   const [items, setItems] = useState<ProcessInfo[]>([]);
   const [query, setQuery] = useState('');
-  const [sortBy, setSortBy] = useState<'mem' | 'cpu' | 'pid' | 'name'>('mem');
+  const [sortState, setSortState] = useState<{ key: 'mem' | 'cpu' | 'pid' | 'name'; asc: boolean }>({ key: 'mem', asc: false });
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
@@ -221,6 +222,11 @@ export const ProcessesPage: React.FC = () => {
     }
   }, [focusPid, clearFocusPid]);
 
+  const toggleSort = (key: 'mem' | 'cpu' | 'pid' | 'name') =>
+    setSortState((prev) =>
+      prev.key === key ? { key, asc: !prev.asc } : { key, asc: key === 'pid' || key === 'name' },
+    );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = q
@@ -233,13 +239,15 @@ export const ProcessesPage: React.FC = () => {
       : items;
     return [...list]
       .sort((a, b) => {
-        if (sortBy === 'cpu') return b.cpuUsage - a.cpuUsage;
-        if (sortBy === 'mem') return b.memoryBytes - a.memoryBytes;
-        if (sortBy === 'pid') return a.pid - b.pid;
-        return a.name.localeCompare(b.name);
+        let cmp = 0;
+        if (sortState.key === 'cpu') cmp = a.cpuUsage - b.cpuUsage;
+        else if (sortState.key === 'mem') cmp = a.memoryBytes - b.memoryBytes;
+        else if (sortState.key === 'pid') cmp = a.pid - b.pid;
+        else cmp = a.name.localeCompare(b.name);
+        return sortState.asc ? cmp : -cmp;
       })
       .slice(0, 300);
-  }, [items, query, sortBy]);
+  }, [items, query, sortState]);
 
   const handleKill = async (p: ProcessInfo) => {
     const ok = await confirm({
@@ -262,7 +270,7 @@ export const ProcessesPage: React.FC = () => {
     <div className="flex h-full flex-col overflow-hidden p-6">
       <SectionHeader
         title="进程管理"
-        subtitle={`共 ${items.length} 个活动进程（默认按内存排序显示前 300 项）`}
+        subtitle={`共 ${items.length} 个活动进程（${query.trim() ? `匹配 ${filtered.length} 项，` : ''}最多显示 300 项）`}
         actions={
           <>
             <div className="relative">
@@ -271,12 +279,24 @@ export const ProcessesPage: React.FC = () => {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="筛选进程名 / PID / 路径"
-                className="input-field w-48 pl-8 pr-2.5 py-1.5 text-[12px]"
+                className="input-field w-48 pl-8 pr-7 py-1.5 text-[12px]"
               />
+              {query && (
+                <button
+                  onClick={() => setQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer"
+                  title="清空"
+                >
+                  <X size={12} />
+                </button>
+              )}
             </div>
             <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as 'mem' | 'cpu' | 'pid' | 'name')}
+              value={sortState.key}
+              onChange={(e) => {
+                const key = e.target.value as 'mem' | 'cpu' | 'pid' | 'name';
+                setSortState({ key, asc: key === 'pid' || key === 'name' });
+              }}
               className="input-field px-2.5 py-1.5 text-[12px]"
             >
               <option value="mem">按内存排序</option>
@@ -299,10 +319,10 @@ export const ProcessesPage: React.FC = () => {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th onClick={() => setSortBy('pid')} className="cursor-pointer hover:text-[var(--accent)]">PID {sortBy === 'pid' ? '↑' : ''}</th>
-                  <th onClick={() => setSortBy('name')} className="cursor-pointer hover:text-[var(--accent)]">进程名 {sortBy === 'name' ? '↑' : ''}</th>
-                  <th onClick={() => setSortBy('cpu')} className="cursor-pointer hover:text-[var(--accent)]">CPU {sortBy === 'cpu' ? '↓' : ''}</th>
-                  <th onClick={() => setSortBy('mem')} className="cursor-pointer hover:text-[var(--accent)]">内存 {sortBy === 'mem' ? '↓' : ''}</th>
+                  <th onClick={() => toggleSort('pid')} className="cursor-pointer hover:text-[var(--accent)]">PID {sortState.key === 'pid' ? (sortState.asc ? '↑' : '↓') : ''}</th>
+                  <th onClick={() => toggleSort('name')} className="cursor-pointer hover:text-[var(--accent)]">进程名 {sortState.key === 'name' ? (sortState.asc ? '↑' : '↓') : ''}</th>
+                  <th onClick={() => toggleSort('cpu')} className="cursor-pointer hover:text-[var(--accent)]">CPU {sortState.key === 'cpu' ? (sortState.asc ? '↑' : '↓') : ''}</th>
+                  <th onClick={() => toggleSort('mem')} className="cursor-pointer hover:text-[var(--accent)]">内存 {sortState.key === 'mem' ? (sortState.asc ? '↑' : '↓') : ''}</th>
                   <th>可执行文件路径</th>
                   <th className="text-right">操作</th>
                 </tr>
@@ -441,8 +461,17 @@ export const ServicesPage: React.FC = () => {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="筛选服务名 / 显示名"
-                className="input-field w-48 pl-8 pr-2.5 py-1.5 text-[12px]"
+                className="input-field w-48 pl-8 pr-7 py-1.5 text-[12px]"
               />
+              {query && (
+                <button
+                  onClick={() => setQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer"
+                  title="清空"
+                >
+                  <X size={12} />
+                </button>
+              )}
             </div>
             <select
               value={stateFilter}
@@ -597,7 +626,7 @@ export const PortsPage: React.FC = () => {
     <div className="flex h-full flex-col overflow-hidden p-6">
       <SectionHeader
         title="本机端口占用"
-        subtitle={`共 ${ports.length} 条 TCP / UDP 记录，点击 PID 可直接跳转进程管理`}
+        subtitle={`共 ${ports.length} 条记录${query.trim() || proto !== 'ALL' ? `（当前显示 ${filtered.length} 条）` : ''}，点击 PID 可直接跳转进程管理`}
         actions={
           <>
             <div className="relative">
@@ -606,8 +635,17 @@ export const PortsPage: React.FC = () => {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="筛选端口 / 进程 / PID"
-                className="input-field w-48 pl-8 pr-2.5 py-1.5 text-[12px]"
+                className="input-field w-48 pl-8 pr-7 py-1.5 text-[12px]"
               />
+              {query && (
+                <button
+                  onClick={() => setQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer"
+                  title="清空"
+                >
+                  <X size={12} />
+                </button>
+              )}
             </div>
             <select
               value={proto}

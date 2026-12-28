@@ -1334,6 +1334,32 @@ pub async fn introspect_database_objects(
             .await
             .map_err(|e| format!("查询字段列表失败: {e}"))?;
 
+            let desc_rows = sqlx::query(
+                "SELECT n.nspname, c.relname, COALESCE(a.attname, ''), COALESCE(d.description, '')
+                 FROM pg_catalog.pg_description d
+                 JOIN pg_catalog.pg_class c ON c.oid = d.objoid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid
+                 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default();
+
+            let mut tbl_comments: HashMap<(String, String), String> = HashMap::new();
+            let mut col_comments: HashMap<(String, String, String), String> = HashMap::new();
+            for r in desc_rows {
+                let s: String = r.try_get(0).unwrap_or_default();
+                let t: String = r.try_get(1).unwrap_or_default();
+                let c: String = r.try_get(2).unwrap_or_default();
+                let d: String = r.try_get(3).unwrap_or_default();
+                if c.is_empty() {
+                    tbl_comments.insert((s, t), d);
+                } else {
+                    col_comments.insert((s, t, c), d);
+                }
+            }
+
             let pk_rows = sqlx::query(
                 "SELECT tc.table_schema, tc.table_name, kcu.column_name
                  FROM information_schema.table_constraints tc
@@ -1369,13 +1395,14 @@ pub async fn introspect_database_objects(
                 let t: String = r.try_get(1).unwrap_or_default();
                 let c: String = r.try_get(2).unwrap_or_default();
                 let is_pk = pk_set.contains(&(s.clone(), t.clone(), c.clone()));
+                let comment = col_comments.remove(&(s.clone(), t.clone(), c.clone())).unwrap_or_default();
                 cols_map.entry((s, t)).or_default().push(ColumnMeta {
                     name: c,
                     data_type: r.try_get(3).unwrap_or_default(),
                     nullable: r.try_get::<String, _>(4).unwrap_or_default() == "YES",
                     is_primary_key: is_pk,
                     default_value: r.try_get(5).unwrap_or_default(),
-                    comment: String::new(),
+                    comment,
                     extra: String::new(),
                 });
             }
@@ -1388,11 +1415,12 @@ pub async fn introspect_database_objects(
                 let tt: String = r.try_get(2).unwrap_or_default();
                 let display_name = if s == "public" { t.clone() } else { format!("{s}.{t}") };
                 let is_view = tt.to_uppercase().contains("VIEW");
+                let comment = tbl_comments.remove(&(s.clone(), t.clone())).unwrap_or_default();
                 let meta = TableMeta {
                     schema_name: s.clone(),
                     name: display_name,
                     object_type: if is_view { "view".into() } else { "table".into() },
-                    comment: String::new(),
+                    comment,
                     row_estimate: None,
                     engine: "PostgreSQL".to_string(),
                     ddl: String::new(),
@@ -1733,6 +1761,31 @@ pub async fn get_table_structure(
             .await
             .map_err(|e| e.to_string())?;
 
+            let desc_rows = sqlx::query(
+                "SELECT COALESCE(a.attname, ''), COALESCE(d.description, '')
+                 FROM pg_catalog.pg_description d
+                 JOIN pg_catalog.pg_class c ON c.oid = d.objoid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid
+                 WHERE n.nspname = $1 AND c.relname = $2",
+            )
+            .bind(schema)
+            .bind(tbl)
+            .fetch_all(&pool)
+            .await
+            .unwrap_or_default();
+            let mut pg_tbl_comment = String::new();
+            let mut pg_col_comments: HashMap<String, String> = HashMap::new();
+            for r in desc_rows {
+                let cn: String = r.try_get(0).unwrap_or_default();
+                let ds: String = r.try_get(1).unwrap_or_default();
+                if cn.is_empty() {
+                    pg_tbl_comment = ds;
+                } else {
+                    pg_col_comments.insert(cn, ds);
+                }
+            }
+
             let pk_rows = sqlx::query(
                 "SELECT kcu.column_name
                  FROM information_schema.table_constraints tc
@@ -1754,11 +1807,11 @@ pub async fn get_table_structure(
                     let name: String = r.try_get(0).unwrap_or_default();
                     ColumnMeta {
                         is_primary_key: pks.contains(&name),
+                        comment: pg_col_comments.remove(&name).unwrap_or_default(),
                         name,
                         data_type: r.try_get(1).unwrap_or_default(),
                         nullable: r.try_get::<String, _>(2).unwrap_or_default() == "YES",
                         default_value: r.try_get(3).unwrap_or_default(),
-                        comment: String::new(),
                         extra: String::new(),
                     }
                 })
@@ -1808,7 +1861,7 @@ pub async fn get_table_structure(
                 object_type: "table".into(),
                 engine: "PostgreSQL".into(),
                 collation: String::new(),
-                comment: String::new(),
+                comment: pg_tbl_comment,
                 columns,
                 indexes,
                 foreign_keys: vec![],

@@ -203,6 +203,14 @@ export const TableStructureView: React.FC<TableStructureViewProps> = ({
     void load();
   }, [load]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewSql(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const buildColDef = (c: EditableCol): string => {
     const parts = [qId(dbType, c.name.trim()), c.dataType.trim() || 'varchar(255)'];
     if (!c.nullable) parts.push('NOT NULL');
@@ -482,7 +490,7 @@ export const TableStructureView: React.FC<TableStructureViewProps> = ({
                   <th className="text-center">主键</th>
                   {dbType === 'mysql' && <th className="text-center">自增</th>}
                   <th>默认值</th>
-                  {dbType === 'mysql' && <th>注释</th>}
+                  {(dbType === 'mysql' || dbType === 'postgres' || dbType === 'clickhouse') && <th>注释</th>}
                   {!readOnly && <th className="w-12 text-center">删</th>}
                 </tr>
               </thead>
@@ -553,13 +561,14 @@ export const TableStructureView: React.FC<TableStructureViewProps> = ({
                           className="input-field w-32 px-2 py-1 font-mono text-[12px]"
                         />
                       </td>
-                      {dbType === 'mysql' && (
+                      {(dbType === 'mysql' || dbType === 'postgres' || dbType === 'clickhouse') && (
                         <td>
                           <input
-                            disabled={readOnly || c.deleted}
+                            disabled={readOnly || c.deleted || dbType !== 'mysql'}
                             value={c.comment}
                             onChange={(e) => updateCol(c.uid, { comment: e.target.value })}
-                            placeholder="字段说明"
+                            placeholder={dbType === 'mysql' ? '字段说明' : '（当前驱动只读展示）'}
+                            title={c.comment}
                             className="input-field w-44 px-2 py-1 text-[12px]"
                           />
                         </td>

@@ -23,6 +23,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Search,
   Table2,
   Wand2,
   Wrench,
@@ -162,6 +163,9 @@ export const DatabasePage: React.FC = () => {
 
   const [activeConnId, setActiveConnId] = useState('');
   const [activeDbName, setActiveDbName] = useState('');
+  const [activeTableName, setActiveTableName] = useState('');
+  const [objectsSearch, setObjectsSearch] = useState('');
+  const [objectsSort, setObjectsSort] = useState<{ key: 'name' | 'objectType' | 'rowEstimate' | 'cols' | 'comment'; asc: boolean }>({ key: 'name', asc: true });
 
   const [tabs, setTabs] = useState<WorkbenchTab[]>([
     {
@@ -313,6 +317,24 @@ export const DatabasePage: React.FC = () => {
     if (sidePanel === 'history') void loadHistory(activeConnId || undefined);
   }, [sidePanel, activeConnId, loadHistory]);
 
+  // Close export dropdown on outside click & close modals on Escape
+  useEffect(() => {
+    const onClick = () => setExportMenuOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExportMenuOpen(false);
+        setCellPreview(null);
+        setSchemaDiff(null);
+      }
+    };
+    window.addEventListener('click', onClick);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', onClick);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
     [tabs, activeTabId],
@@ -320,19 +342,56 @@ export const DatabasePage: React.FC = () => {
 
   const getConn = (id: string) => connections.find((c) => c.id === id) ?? null;
 
+  const syncSidebarToTab = useCallback(
+    (tab: WorkbenchTab | undefined) => {
+      if (!tab) return;
+      if (tab.connectionId) {
+        setActiveConnId(tab.connectionId);
+      }
+      if (tab.kind === 'redis' || tab.kind === 'mqtt' || tab.kind === 'mongodb' || tab.kind === 'kafka') {
+        setActiveDbName('');
+        setActiveTableName('');
+        return;
+      }
+      if (tab.databaseName) {
+        setActiveDbName(tab.databaseName);
+        setExpandedConns((prev) => new Set(prev).add(tab.connectionId));
+        setExpandedDbs((prev) => new Set(prev).add(objKey(tab.connectionId, tab.databaseName)));
+      } else {
+        setActiveDbName('');
+      }
+      if (tab.kind === 'table-data' || tab.kind === 'table-structure') {
+        const tbl = tab.tableName || '';
+        setActiveTableName(tbl);
+        if (tbl && tab.databaseName) {
+          const cat = tab.kind === 'table-data' && tab.isView ? 'views' : 'tables';
+          setExpandedCats((prev) => new Set(prev).add(catKey(tab.connectionId, tab.databaseName, cat)));
+        }
+      } else {
+        setActiveTableName('');
+      }
+    },
+    [],
+  );
+
   const openOrFocusTab = (newTab: WorkbenchTab) => {
     setTabs((prev) => {
       if (prev.some((t) => t.id === newTab.id)) return prev;
       return [...prev, newTab];
     });
     setActiveTabId(newTab.id);
+    syncSidebarToTab(newTab);
   };
 
   const closeTab = (id: string) => {
     setTabs((prev) => {
       if (prev.length <= 1) return prev;
       const next = prev.filter((t) => t.id !== id);
-      if (activeTabId === id) setActiveTabId(next[Math.max(0, next.length - 1)].id);
+      if (activeTabId === id) {
+        const fallback = next[Math.max(0, next.length - 1)];
+        setActiveTabId(fallback.id);
+        syncSidebarToTab(fallback);
+      }
       return next;
     });
   };
@@ -764,6 +823,7 @@ export const DatabasePage: React.FC = () => {
           expandedTables={expandedTables}
           activeConnId={activeConnId}
           activeDbName={activeDbName}
+          activeTableName={activeTableName}
           isTauri={isTauriEnv()}
           onToggleConn={handleToggleConn}
           onToggleDb={handleToggleDb}
@@ -786,6 +846,12 @@ export const DatabasePage: React.FC = () => {
           onSelectDb={(conn, dbName) => {
             setActiveConnId(conn.id);
             setActiveDbName(dbName);
+            setActiveTableName('');
+          }}
+          onSelectTable={(conn, dbName, table) => {
+            setActiveConnId(conn.id);
+            setActiveDbName(dbName);
+            setActiveTableName(table.name);
           }}
           onSelectObjectsOverview={handleOpenObjectsOverview}
           onOpenTableData={handleOpenTableData}
@@ -1008,7 +1074,10 @@ export const DatabasePage: React.FC = () => {
               return (
                 <div
                   key={t.id}
-                  onClick={() => setActiveTabId(t.id)}
+                  onClick={() => {
+                    setActiveTabId(t.id);
+                    syncSidebarToTab(t);
+                  }}
                   className="flex items-center gap-1.5 rounded-t-md px-3 py-1.5 text-[12px] cursor-pointer whitespace-nowrap transition"
                   style={{
                     background: act ? 'var(--bg-surface)' : 'transparent',
@@ -1278,7 +1347,7 @@ export const DatabasePage: React.FC = () => {
                         )}
                       </div>
                       {activeTab.result && activeTab.result.columns.length > 0 && (
-                        <div className="relative flex items-center gap-1">
+                        <div className="relative flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                           <button onClick={() => void handleExportSqlResult('tsv')} className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer">
                             <Copy size={11} /> 复制
                           </button>
@@ -1463,22 +1532,64 @@ export const DatabasePage: React.FC = () => {
               const c = getConn(activeTab.connectionId);
               const objs = objectsByKey[objKey(activeTab.connectionId, activeTab.databaseName)];
               if (!c) return null;
+              const oq = objectsSearch.trim().toLowerCase();
+              const allItems = [...(objs?.tables ?? []), ...(objs?.views ?? [])];
+              const filteredItems = allItems
+                .filter((t) => {
+                  if (!oq) return true;
+                  return (
+                    t.name.toLowerCase().includes(oq) ||
+                    (t.comment && t.comment.toLowerCase().includes(oq)) ||
+                    t.columns.some(
+                      (col) => col.name.toLowerCase().includes(oq) || (col.comment && col.comment.toLowerCase().includes(oq)),
+                    )
+                  );
+                })
+                .sort((a, b) => {
+                  let cmp = 0;
+                  if (objectsSort.key === 'rowEstimate') cmp = (a.rowEstimate ?? -1) - (b.rowEstimate ?? -1);
+                  else if (objectsSort.key === 'cols') cmp = a.columns.length - b.columns.length;
+                  else cmp = String(a[objectsSort.key] ?? '').localeCompare(String(b[objectsSort.key] ?? ''), 'zh-CN');
+                  return objectsSort.asc ? cmp : -cmp;
+                });
+              const toggleObjSort = (key: 'name' | 'objectType' | 'rowEstimate' | 'cols' | 'comment') =>
+                setObjectsSort((p) => (p.key === key ? { key, asc: !p.asc } : { key, asc: true }));
               return (
                 <div className="flex flex-1 flex-col min-h-0 overflow-hidden" style={{ background: 'var(--bg-surface)' }}>
-                  <div className="flex items-center justify-between px-4 py-2.5 shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
                     <div className="flex items-center gap-2">
                       <Database size={16} style={{ color: 'var(--accent)' }} />
                       <span className="font-mono font-semibold text-[14px]">{activeTab.databaseName}</span>
                       <EnvBadge env={c.envTag} />
                       <span className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>
-                        {objs ? `${objs.tables.length} 张表 · ${objs.views.length} 个视图 · ${objs.routines.length} 个函数` : '加载中...'}
+                        {objs
+                          ? `${oq ? `命中 ${filteredItems.length} / ` : ''}${objs.tables.length} 张表 · ${objs.views.length} 个视图 · ${objs.routines.length} 个函数`
+                          : '加载中...'}
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
+                      <div className="relative">
+                        <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
+                        <input
+                          value={objectsSearch}
+                          onChange={(e) => setObjectsSearch(e.target.value)}
+                          placeholder="搜索表名、注释、字段..."
+                          className="input-field w-52 pl-7 pr-7 py-1 text-[12px]"
+                        />
+                        {objectsSearch && (
+                          <button
+                            onClick={() => setObjectsSearch('')}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer"
+                            title="清空"
+                          >
+                            <X size={12} />
+                          </button>
+                        )}
+                      </div>
                       <button onClick={() => handleNewQuery(c, activeTab.databaseName)} className="btn-accent flex items-center gap-1 px-3 py-1 text-[12px] cursor-pointer">
                         <FileCode2 size={12} /> 新建查询
                       </button>
-                      <button onClick={() => void fetchObjects(c, activeTab.databaseName, true)} className="btn-ghost p-1.5 cursor-pointer">
+                      <button onClick={() => void fetchObjects(c, activeTab.databaseName, true)} className="btn-ghost p-1.5 cursor-pointer" title="刷新表列表">
                         <RefreshCw size={13} />
                       </button>
                     </div>
@@ -1487,18 +1598,41 @@ export const DatabasePage: React.FC = () => {
                     <table className="data-table">
                       <thead>
                         <tr>
-                          <th>对象名</th>
-                          <th>类型</th>
+                          <th onClick={() => toggleObjSort('name')} className="cursor-pointer hover:text-[var(--accent)]">
+                            对象名 {objectsSort.key === 'name' ? (objectsSort.asc ? '↑' : '↓') : ''}
+                          </th>
+                          <th onClick={() => toggleObjSort('objectType')} className="cursor-pointer hover:text-[var(--accent)]">
+                            类型 {objectsSort.key === 'objectType' ? (objectsSort.asc ? '↑' : '↓') : ''}
+                          </th>
                           <th>引擎</th>
-                          <th>估计行数</th>
-                          <th>字段数</th>
-                          <th>注释</th>
+                          <th onClick={() => toggleObjSort('rowEstimate')} className="cursor-pointer hover:text-[var(--accent)]">
+                            估计行数 {objectsSort.key === 'rowEstimate' ? (objectsSort.asc ? '↑' : '↓') : ''}
+                          </th>
+                          <th onClick={() => toggleObjSort('cols')} className="cursor-pointer hover:text-[var(--accent)]">
+                            字段数 {objectsSort.key === 'cols' ? (objectsSort.asc ? '↑' : '↓') : ''}
+                          </th>
+                          <th onClick={() => toggleObjSort('comment')} className="cursor-pointer hover:text-[var(--accent)]">
+                            注释 {objectsSort.key === 'comment' ? (objectsSort.asc ? '↑' : '↓') : ''}
+                          </th>
                           <th className="text-right">操作</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {[...(objs?.tables ?? []), ...(objs?.views ?? [])].map((t) => (
-                          <tr key={t.name} onDoubleClick={() => handleOpenTableData(c, activeTab.databaseName, t)}>
+                        {filteredItems.map((t) => {
+                          const isRowActive = activeConnId === c.id && activeDbName === activeTab.databaseName && activeTableName === t.name;
+                          return (
+                          <tr
+                            key={t.name}
+                            onClick={() => {
+                              setActiveConnId(c.id);
+                              setActiveDbName(activeTab.databaseName);
+                              setActiveTableName(t.name);
+                            }}
+                            onDoubleClick={() => handleOpenTableData(c, activeTab.databaseName, t)}
+                            style={{
+                              background: isRowActive ? 'var(--accent-soft)' : undefined,
+                            }}
+                          >
                             <td className="font-mono font-semibold cursor-pointer hover:text-[var(--accent)]" onClick={() => handleOpenTableData(c, activeTab.databaseName, t)}>
                               {t.name}
                             </td>
@@ -1510,7 +1644,7 @@ export const DatabasePage: React.FC = () => {
                             <td className="text-[11.5px] opacity-75">{t.engine || '-'}</td>
                             <td className="font-mono text-[11.5px]">{t.rowEstimate ?? '-'}</td>
                             <td className="font-mono text-[11.5px]">{t.columns.length}</td>
-                            <td className="text-[11.5px] max-w-[260px] truncate" style={{ color: 'var(--text-secondary)' }}>{t.comment || '-'}</td>
+                            <td className="text-[11.5px] max-w-[260px] truncate" title={t.comment} style={{ color: 'var(--text-secondary)' }}>{t.comment || '-'}</td>
                             <td className="text-right">
                               <div className="inline-flex gap-1">
                                 <button onClick={() => handleOpenTableData(c, activeTab.databaseName, t)} className="btn-ghost px-2 py-0.5 text-[11px] cursor-pointer">数据</button>
@@ -1526,7 +1660,15 @@ export const DatabasePage: React.FC = () => {
                               </div>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
+                        {filteredItems.length === 0 && (
+                          <tr>
+                            <td colSpan={7} className="py-10 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                              {oq ? `未找到匹配「${objectsSearch}」的表或视图` : '当前数据库暂无表或视图'}
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -1763,7 +1905,18 @@ export const DatabasePage: React.FC = () => {
           >
             <div className="flex items-center justify-between mb-2">
               <span className="font-mono text-[13px] font-semibold">{cellPreview.col}</span>
-              <button onClick={() => setCellPreview(null)} className="cursor-pointer"><X size={15} /></button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={async () => {
+                    await copyToClipboard(cellPreview.val);
+                    pushToast({ type: 'success', title: '已复制单元格内容' });
+                  }}
+                  className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer"
+                >
+                  <Copy size={11} /> 复制
+                </button>
+                <button onClick={() => setCellPreview(null)} className="cursor-pointer"><X size={15} /></button>
+              </div>
             </div>
             <pre className="max-h-80 overflow-auto rounded-md p-3 font-mono text-[12px] selectable whitespace-pre-wrap break-all" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
               {(() => {

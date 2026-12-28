@@ -7,11 +7,13 @@ import {
   Cpu,
   Database,
   Globe,
+  Hammer,
   HardDrive,
   Palette,
   RefreshCw,
   Server,
   ShieldCheck,
+  SlidersHorizontal,
   Terminal,
   Wrench,
 } from 'lucide-react';
@@ -53,12 +55,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const primaryDisk = snapshot?.disks[0];
 
   const quickActions = [
-    { label: '数据库 / SQL', desc: '智能补全 · Tab', icon: <Database size={18} />, page: 'database' as const },
-    { label: 'SSH 终端', desc: '多标签 / SFTP', icon: <Terminal size={18} />, page: 'server' as const },
-    { label: '自定义配色', desc: '深浅 / 主题色', icon: <Palette size={18} />, page: 'settings' as const },
+    { label: '数据库 / SQL', desc: '智能补全 · Navicat 筛选', icon: <Database size={18} />, page: 'database' as const },
+    { label: 'SSH 终端', desc: '分屏 / 广播 / ProxyJump', icon: <Terminal size={18} />, page: 'server' as const },
+    { label: '运维套件', desc: 'Hosts / PATH / 磁盘 / 日志', icon: <SlidersHorizontal size={18} />, page: 'ops-tools' as const },
+    { label: '开发工具箱', desc: '15 项离线开发与 API 工具', icon: <Hammer size={18} />, page: 'devtools' as const },
     { label: 'Docker 管理', desc: '容器与镜像', icon: <Container size={18} />, page: 'docker' as const },
-    { label: '网络诊断', desc: 'Ping / DNS / TCP', icon: <Globe size={18} />, page: 'network' as const },
+    { label: '网络诊断', desc: 'Ping / DNS / SSL 证书', icon: <Globe size={18} />, page: 'network' as const },
     { label: 'Windows 服务', desc: '状态与启停', icon: <Wrench size={18} />, page: 'system-services' as const },
+    { label: '自定义配色', desc: '深浅 / 主题色 / 加密备份', icon: <Palette size={18} />, page: 'settings' as const },
   ];
 
   return (
@@ -213,7 +217,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <h2 className="text-[13px] font-semibold mb-2.5" style={{ color: 'var(--text-secondary)' }}>
           快捷入口
         </h2>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           {quickActions.map((qa) => (
             <button
               key={qa.label}

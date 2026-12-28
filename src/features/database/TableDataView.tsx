@@ -34,6 +34,16 @@ import {
 } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
 import type { ColumnMeta, DbConnection, TableDataResult, TableEditBatch } from '@/lib/types';
+import {
+  buildFilterWhereSql,
+  countActiveFilterRules,
+  createFilterRule,
+  FILTER_OPERATORS,
+  getOperatorMeta,
+  type FilterLogic,
+  type FilterOperator,
+  type FilterRule,
+} from './filterBuilder';
 
 type CellVal = string | number | boolean | null;
 
@@ -90,6 +100,9 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
   const [orderDir, setOrderDir] = useState<'ASC' | 'DESC'>('ASC');
   const [whereInput, setWhereInput] = useState('');
   const [appliedWhere, setAppliedWhere] = useState('');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterRules, setFilterRules] = useState<FilterRule[]>([]);
+  const [pageJump, setPageJump] = useState('1');
 
   const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
   const [selectedColIdx, setSelectedColIdx] = useState<number | null>(null);
@@ -114,6 +127,15 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
   const [sqlPreview, setSqlPreview] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<CellCtxMenu | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+
+  const previewFilterSql = useMemo(
+    () => buildFilterWhereSql(filterRules, data?.columns ?? [], connection.dbType),
+    [filterRules, data?.columns, connection.dbType],
+  );
+  const activeFilterCount = useMemo(
+    () => countActiveFilterRules(filterRules, data?.columns ?? [], connection.dbType),
+    [filterRules, data?.columns, connection.dbType],
+  );
 
   const pkCols = useMemo(
     () => (data?.columns ?? []).filter((c) => c.isPrimaryKey).map((c) => c.name),
@@ -145,10 +167,29 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
   };
 
   useEffect(() => {
-    const close = () => setCtxMenu(null);
+    const close = () => {
+      setCtxMenu(null);
+      setExportOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCtxMenu(null);
+        setExportOpen(false);
+        setModalEditor(null);
+        setSqlPreview(null);
+      }
+    };
     window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
+
+  useEffect(() => {
+    setPageJump(String(page));
+  }, [page]);
 
   const loadData = useCallback(
     async (opts?: { p?: number; ps?: number; ob?: string; od?: 'ASC' | 'DESC'; wf?: string }) => {
@@ -183,6 +224,34 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
   }, [connection.id, databaseName, tableName, page, pageSize, orderBy, orderDir, appliedWhere]);
 
   const totalPages = Math.max(1, Math.ceil((data?.totalCount ?? 0) / pageSize));
+
+  const guardUnsavedEdits = async (): Promise<boolean> => {
+    if (editStats.total === 0) return true;
+    return confirm({
+      title: '存在未提交的修改',
+      message: `当前有 ${editStats.total} 处未提交的增删改，继续操作将丢失这些草稿。确定继续吗？`,
+      danger: true,
+      confirmLabel: '放弃并继续',
+    });
+  };
+
+  const applyFilterRules = async (nextRules: FilterRule[]) => {
+    if (!(await guardUnsavedEdits())) return;
+    const sql = buildFilterWhereSql(nextRules, data?.columns ?? [], connection.dbType);
+    setFilterRules(nextRules);
+    setWhereInput(sql);
+    setPage(1);
+    setAppliedWhere(sql);
+  };
+
+  const addQuickFilterFromCell = async (colName: string, op: FilterOperator, val: CellVal) => {
+    const nextOp: FilterOperator = val === null ? (op === 'ne' ? 'is_not_null' : 'is_null') : op;
+    const nextVal = val === null ? '' : String(val);
+    const rule = createFilterRule(colName, nextOp, nextVal);
+    const nextRules = [...filterRules.filter((r) => !(r.column === colName && r.op === nextOp && r.value === nextVal)), rule];
+    await applyFilterRules(nextRules);
+    pushToast({ type: 'info', title: `已应用快捷筛选：${colName}` });
+  };
 
   const setCellValue = (kind: 'existing' | 'new', rowIdx: number, colName: string, val: CellVal) => {
     if (kind === 'existing') {
@@ -376,25 +445,89 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
         className="flex flex-wrap items-center gap-1.5 px-3 py-2 shrink-0"
         style={{ background: 'var(--bg-surface)', borderBottom: '1px solid var(--border)' }}
       >
+        <button
+          onClick={() => {
+            if (!filterOpen && filterRules.length === 0 && (data?.columns.length ?? 0) > 0) {
+              const firstCol = data!.columns[0].name;
+              setFilterRules([createFilterRule(firstCol, 'contains', '')]);
+            }
+            setFilterOpen((v) => !v);
+          }}
+          className="btn-ghost flex items-center gap-1 px-2.5 py-1 text-[12px] cursor-pointer whitespace-nowrap"
+          style={{
+            background: filterOpen || activeFilterCount > 0 ? 'var(--accent-soft)' : undefined,
+            borderColor: filterOpen || activeFilterCount > 0 ? 'var(--accent)' : undefined,
+            color: filterOpen || activeFilterCount > 0 ? 'var(--accent)' : undefined,
+          }}
+          title="展开/收起 Navicat 风格可视化筛选构建器"
+        >
+          <Filter size={12} />
+          <span>筛选条件</span>
+          {activeFilterCount > 0 && (
+            <span
+              className="rounded-full px-1.5 text-[10px] font-mono font-bold"
+              style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+            >
+              {activeFilterCount}
+            </span>
+          )}
+        </button>
         <div className="relative flex-1 min-w-[180px]">
-          <Filter size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 opacity-55" />
           <input
             value={whereInput}
             onChange={(e) => setWhereInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
-                setPage(1);
-                setAppliedWhere(whereInput);
+                void (async () => {
+                  if (!(await guardUnsavedEdits())) return;
+                  setPage(1);
+                  setAppliedWhere(whereInput);
+                })();
               }
             }}
-            placeholder="WHERE 筛选，例如：config_type = 'Y'（回车生效）"
-            className="input-field w-full pl-7 pr-2.5 py-1 font-mono text-[12px]"
+            placeholder="WHERE SQL 预览/手写，例如：name LIKE '%利奇马%'（回车生效）"
+            className="input-field w-full pl-2.5 pr-7 py-1 font-mono text-[12px]"
           />
+          {whereInput && (
+            <button
+              onClick={() => {
+                void (async () => {
+                  if (!(await guardUnsavedEdits())) return;
+                  setWhereInput('');
+                  setAppliedWhere('');
+                  setFilterRules([]);
+                  setPage(1);
+                })();
+              }}
+              className="absolute right-2 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer"
+              title="清空筛选条件并重载"
+            >
+              <X size={12} />
+            </button>
+          )}
         </div>
-        <button onClick={() => { setPage(1); setAppliedWhere(whereInput); }} className="btn-ghost px-2.5 py-1 text-[12px] cursor-pointer">
-          筛选
+        <button
+          onClick={() => {
+            void (async () => {
+              if (!(await guardUnsavedEdits())) return;
+              setPage(1);
+              setAppliedWhere(whereInput);
+            })();
+          }}
+          className="btn-accent px-2.5 py-1 text-[12px] cursor-pointer whitespace-nowrap"
+        >
+          应用
         </button>
-        <button onClick={() => void loadData()} className="btn-ghost p-1.5 cursor-pointer" title="刷新">
+        <button
+          onClick={() => {
+            void (async () => {
+              if (!(await guardUnsavedEdits())) return;
+              void loadData();
+            })();
+          }}
+          className="btn-ghost p-1.5 cursor-pointer"
+          title="刷新数据"
+        >
           <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
         </button>
 
@@ -470,7 +603,7 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
           <button onClick={() => void handleExport('tsv')} className="btn-ghost p-1.5 cursor-pointer" title="复制当前页 (TSV)">
             <Copy size={12} />
           </button>
-          <div className="relative">
+          <div className="relative" onClick={(e) => e.stopPropagation()}>
             <button onClick={() => setExportOpen((v) => !v)} className="btn-ghost flex items-center gap-1 px-2 py-1 text-[11.5px] cursor-pointer">
               <Download size={12} /> 导出
             </button>
@@ -487,6 +620,167 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Navicat-Style Visual Filter Builder */}
+      {filterOpen && (
+        <div
+          className="px-3 py-2.5 space-y-2 shrink-0"
+          style={{ background: 'var(--bg-editor)', borderBottom: '1px solid var(--border)' }}
+        >
+          <div className="space-y-1.5 max-h-48 overflow-y-auto">
+            {filterRules.map((rule, idx) => {
+              const opMeta = getOperatorMeta(rule.op);
+              return (
+                <div key={rule.id} className="flex flex-wrap items-center gap-1.5 text-[12px]">
+                  <input
+                    type="checkbox"
+                    checked={rule.enabled}
+                    onChange={(e) =>
+                      setFilterRules((prev) =>
+                        prev.map((r) => (r.id === rule.id ? { ...r, enabled: e.target.checked } : r)),
+                      )
+                    }
+                    className="h-3.5 w-3.5 accent-[var(--accent)] cursor-pointer"
+                    title="启用/停用此条件"
+                  />
+                  {idx === 0 ? (
+                    <span className="w-16 text-center text-[11px] font-mono opacity-60 shrink-0">WHERE</span>
+                  ) : (
+                    <select
+                      value={rule.logic}
+                      onChange={(e) =>
+                        setFilterRules((prev) =>
+                          prev.map((r) => (r.id === rule.id ? { ...r, logic: e.target.value as FilterLogic } : r)),
+                        )
+                      }
+                      className="input-field w-16 px-1.5 py-1 font-mono text-[11px] shrink-0"
+                    >
+                      <option value="AND">AND</option>
+                      <option value="OR">OR</option>
+                    </select>
+                  )}
+                  <select
+                    value={rule.column}
+                    onChange={(e) =>
+                      setFilterRules((prev) =>
+                        prev.map((r) => (r.id === rule.id ? { ...r, column: e.target.value } : r)),
+                      )
+                    }
+                    className="input-field min-w-[150px] max-w-[260px] px-2 py-1 font-mono text-[11.5px]"
+                  >
+                    {(data?.columns ?? []).map((c) => (
+                      <option key={c.name} value={c.name}>
+                        {c.name}{c.comment ? ` (${c.comment})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={rule.op}
+                    onChange={(e) =>
+                      setFilterRules((prev) =>
+                        prev.map((r) => (r.id === rule.id ? { ...r, op: e.target.value as FilterOperator } : r)),
+                      )
+                    }
+                    className="input-field w-32 px-2 py-1 text-[11.5px]"
+                  >
+                    {FILTER_OPERATORS.map((item) => (
+                      <option key={item.op} value={item.op}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                  {opMeta.arity >= 1 && (
+                    <input
+                      value={rule.value}
+                      onChange={(e) =>
+                        setFilterRules((prev) =>
+                          prev.map((r) => (r.id === rule.id ? { ...r, value: e.target.value } : r)),
+                        )
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void applyFilterRules(filterRules);
+                      }}
+                      placeholder={opMeta.placeholder || '输入值'}
+                      className="input-field flex-1 min-w-[150px] px-2.5 py-1 font-mono text-[11.5px]"
+                    />
+                  )}
+                  {opMeta.arity === 2 && (
+                    <>
+                      <span className="text-[11px] opacity-60">与</span>
+                      <input
+                        value={rule.value2}
+                        onChange={(e) =>
+                          setFilterRules((prev) =>
+                            prev.map((r) => (r.id === rule.id ? { ...r, value2: e.target.value } : r)),
+                          )
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void applyFilterRules(filterRules);
+                        }}
+                        placeholder="结束值"
+                        className="input-field w-36 px-2.5 py-1 font-mono text-[11.5px]"
+                      />
+                    </>
+                  )}
+                  <button
+                    onClick={() => setFilterRules((prev) => prev.filter((r) => r.id !== rule.id))}
+                    className="p-1 text-red-400 opacity-70 hover:opacity-100 cursor-pointer"
+                    title="移除此条件"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              );
+            })}
+            {filterRules.length === 0 && (
+              <div className="py-1 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                点击「+ 添加条件」像 Navicat 一样按字段组合筛选规则。
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t" style={{ borderColor: 'var(--border)' }}>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                onClick={() => {
+                  const defaultCol = data?.columns[0]?.name ?? '';
+                  setFilterRules((prev) => [...prev, createFilterRule(defaultCol, 'contains', '')]);
+                }}
+                className="btn-ghost flex items-center gap-1 px-2 py-1 text-[11.5px] cursor-pointer whitespace-nowrap"
+              >
+                <Plus size={12} /> 添加条件
+              </button>
+              <button
+                onClick={() => {
+                  void applyFilterRules([]);
+                }}
+                className="btn-ghost px-2 py-1 text-[11.5px] cursor-pointer whitespace-nowrap"
+              >
+                清空
+              </button>
+              {previewFilterSql && (
+                <span
+                  className="hidden md:inline truncate max-w-[380px] rounded px-2 py-0.5 font-mono text-[10.5px] opacity-80"
+                  style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)' }}
+                  title={previewFilterSql}
+                >
+                  WHERE {previewFilterSql}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button onClick={() => setFilterOpen(false)} className="btn-ghost px-2.5 py-1 text-[11.5px] cursor-pointer">
+                收起
+              </button>
+              <button
+                onClick={() => void applyFilterRules(filterRules)}
+                className="btn-accent flex items-center gap-1 px-3 py-1 text-[11.5px] font-medium cursor-pointer"
+              >
+                <Check size={12} /> 应用筛选
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Data Grid */}
       <div className="flex-1 min-h-0 overflow-auto selectable">
@@ -521,7 +815,16 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
                         <span>{col.name}</span>
                         {sorted && <span style={{ color: 'var(--accent)' }}>{orderDir === 'ASC' ? '↑' : '↓'}</span>}
                       </div>
-                      <div className="text-[9.5px] font-normal opacity-55 mt-0.5">{col.dataType || ' '}</div>
+                      {col.comment && (
+                        <div
+                          className="text-[10.5px] font-normal mt-0.5 max-w-[190px] truncate"
+                          style={{ color: 'var(--accent)' }}
+                          title={`字段注释：${col.comment}`}
+                        >
+                          {col.comment}
+                        </div>
+                      )}
+                      <div className="text-[9.5px] font-normal opacity-50 mt-0.5">{col.dataType || ' '}</div>
                     </th>
                   );
                 })}
@@ -639,7 +942,11 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
                             color: val === null ? 'var(--text-muted)' : 'var(--text-primary)',
                             cursor: canEdit ? 'text' : 'default',
                           }}
-                          title={canEdit ? '双击（或选中后再次单击）直接修改 · 右键更多操作' : '双击查看'}
+                          title={
+                            val === null
+                              ? 'NULL（双击编辑）'
+                              : `${cellToString(val).slice(0, 260)}${canEdit ? '\n双击（或选中后再次单击）直接修改 · 右键筛选/更多操作' : '\n双击查看完整内容'}`
+                          }
                         >
                           {isEd ? (
                             <InlineInput
@@ -699,11 +1006,28 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
               <option key={s} value={s}>{s} 行/页</option>
             ))}
           </select>
-          <button disabled={page <= 1} onClick={() => setPage(1)} className="btn-ghost p-1 cursor-pointer"><ChevronsLeft size={13} /></button>
-          <button disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} className="btn-ghost p-1 cursor-pointer"><ChevronLeft size={13} /></button>
-          <span className="font-mono px-1.5" style={{ color: 'var(--text-primary)' }}>{page} / {totalPages}</span>
-          <button disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))} className="btn-ghost p-1 cursor-pointer"><ChevronRight size={13} /></button>
-          <button disabled={page >= totalPages} onClick={() => setPage(totalPages)} className="btn-ghost p-1 cursor-pointer"><ChevronsRight size={13} /></button>
+          <button disabled={page <= 1} onClick={() => { void (async () => { if (await guardUnsavedEdits()) setPage(1); })(); }} className="btn-ghost p-1 cursor-pointer disabled:opacity-35"><ChevronsLeft size={13} /></button>
+          <button disabled={page <= 1} onClick={() => { void (async () => { if (await guardUnsavedEdits()) setPage((p) => Math.max(1, p - 1)); })(); }} className="btn-ghost p-1 cursor-pointer disabled:opacity-35"><ChevronLeft size={13} /></button>
+          <div className="flex items-center gap-1 px-1">
+            <input
+              value={pageJump}
+              onChange={(e) => setPageJump(e.target.value.replace(/[^\d]/g, ''))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const target = Math.max(1, Math.min(totalPages, Number(pageJump) || 1));
+                  void (async () => {
+                    if (await guardUnsavedEdits()) setPage(target);
+                  })();
+                }
+              }}
+              onBlur={() => setPageJump(String(page))}
+              className="input-field w-11 px-1 py-0.5 text-center font-mono text-[11px]"
+              title="输入页码按回车跳转"
+            />
+            <span className="font-mono" style={{ color: 'var(--text-primary)' }}>/ {totalPages}</span>
+          </div>
+          <button disabled={page >= totalPages} onClick={() => { void (async () => { if (await guardUnsavedEdits()) setPage((p) => Math.min(totalPages, p + 1)); })(); }} className="btn-ghost p-1 cursor-pointer disabled:opacity-35"><ChevronRight size={13} /></button>
+          <button disabled={page >= totalPages} onClick={() => { void (async () => { if (await guardUnsavedEdits()) setPage(totalPages); })(); }} className="btn-ghost p-1 cursor-pointer disabled:opacity-35"><ChevronsRight size={13} /></button>
         </div>
       </div>
 
@@ -746,6 +1070,25 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
           }} />
           {ctxMenu.kind === 'existing' && (
             <>
+              <div className="my-1 h-px" style={{ background: 'var(--border)' }} />
+              <CtxBtn icon={<Filter size={13} />} label="筛选此值 (=)" onClick={() => {
+                const v = data.rows[ctxMenu.rowIdx][ctxMenu.colIdx];
+                void addQuickFilterFromCell(ctxMenu.col.name, 'eq', v);
+                setCtxMenu(null);
+              }} />
+              <CtxBtn icon={<Filter size={13} />} label="排除此值 (!=)" onClick={() => {
+                const v = data.rows[ctxMenu.rowIdx][ctxMenu.colIdx];
+                void addQuickFilterFromCell(ctxMenu.col.name, 'ne', v);
+                setCtxMenu(null);
+              }} />
+              {data.rows[ctxMenu.rowIdx][ctxMenu.colIdx] !== null && (
+                <CtxBtn icon={<Filter size={13} />} label="包含筛选 (LIKE)" onClick={() => {
+                  const v = data.rows[ctxMenu.rowIdx][ctxMenu.colIdx];
+                  void addQuickFilterFromCell(ctxMenu.col.name, 'contains', v);
+                  setCtxMenu(null);
+                }} />
+              )}
+              <div className="my-1 h-px" style={{ background: 'var(--border)' }} />
               <CtxBtn icon={<Copy size={13} />} label="复制整行为 INSERT" onClick={async () => {
                 const sql = exportRowsAsInsertSql(tableName, data.columns.map((c) => c.name), [data.rows[ctxMenu.rowIdx]]);
                 await copyToClipboard(sql);
@@ -783,8 +1126,13 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(3px)' }} onClick={() => setModalEditor(null)}>
           <div className="w-full max-w-xl p-4 shadow-2xl" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-lg)' }} onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <span className="font-mono text-[13.5px] font-semibold">{modalEditor.col.name}</span>
+                {modalEditor.col.comment && (
+                  <span className="rounded px-1.5 py-0.5 text-[11px]" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                    {modalEditor.col.comment}
+                  </span>
+                )}
                 <span className="text-[11px] font-mono opacity-60">{modalEditor.col.dataType}</span>
               </div>
               <button onClick={() => setModalEditor(null)} className="cursor-pointer opacity-70 hover:opacity-100"><X size={15} /></button>

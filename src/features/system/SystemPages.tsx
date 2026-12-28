@@ -575,10 +575,11 @@ export const ServicesPage: React.FC = () => {
 };
 
 export const PortsPage: React.FC = () => {
-  const { pushToast, jumpToProcess } = useAppStore();
+  const { pushToast, confirm, jumpToProcess } = useAppStore();
   const [ports, setPorts] = useState<PortInfo[]>([]);
   const [query, setQuery] = useState('');
   const [proto, setProto] = useState<'ALL' | 'TCP' | 'UDP'>('ALL');
+  const [connStateFilter, setConnStateFilter] = useState<'ALL' | 'LISTEN' | 'ESTABLISHED'>('ALL');
   const [sortState, setSortState] = useState<{ key: 'protocol' | 'localPort' | 'state' | 'pid' | 'processName'; asc: boolean }>({ key: 'localPort', asc: true });
   const [loading, setLoading] = useState(false);
 
@@ -602,6 +603,8 @@ export const PortsPage: React.FC = () => {
     const q = query.trim().toLowerCase();
     const list = ports.filter((p) => {
       if (proto !== 'ALL' && p.protocol !== proto) return false;
+      if (connStateFilter === 'LISTEN' && !(p.state || '').toUpperCase().includes('LISTEN')) return false;
+      if (connStateFilter === 'ESTABLISHED' && !(p.state || '').toUpperCase().includes('ESTABLISHED')) return false;
       if (!q) return true;
       return (
         String(p.localPort).includes(q) ||
@@ -617,7 +620,25 @@ export const PortsPage: React.FC = () => {
       else cmp = String(a[sortState.key] ?? '').localeCompare(String(b[sortState.key] ?? ''));
       return sortState.asc ? cmp : -cmp;
     });
-  }, [ports, query, proto, sortState]);
+  }, [ports, query, proto, connStateFilter, sortState]);
+
+  const handleKillByPort = async (p: PortInfo) => {
+    if (p.pid <= 0) return;
+    const ok = await confirm({
+      title: `结束占用端口 ${p.localPort} 的进程`,
+      message: `进程：${p.processName || '未知'}\nPID：${p.pid}\n协议地址：${p.protocol} ${p.localAddress}:${p.localPort}\n\n强制结束进程可能导致未保存数据丢失。`,
+      danger: true,
+      confirmLabel: '结束进程',
+    });
+    if (!ok) return;
+    try {
+      await api.killProcess(p.pid);
+      pushToast({ type: 'success', title: `已释放端口 ${p.localPort}（结束 PID ${p.pid}）` });
+      void load();
+    } catch (e) {
+      pushToast({ type: 'error', title: '结束进程失败（可能需要管理员权限）', detail: String(e) });
+    }
+  };
 
   const toggleSort = (key: 'protocol' | 'localPort' | 'state' | 'pid' | 'processName') =>
     setSortState((prev) => (prev.key === key ? { key, asc: !prev.asc } : { key, asc: true }));
@@ -626,7 +647,7 @@ export const PortsPage: React.FC = () => {
     <div className="flex h-full flex-col overflow-hidden p-6">
       <SectionHeader
         title="本机端口占用"
-        subtitle={`共 ${ports.length} 条记录${query.trim() || proto !== 'ALL' ? `（当前显示 ${filtered.length} 条）` : ''}，点击 PID 可直接跳转进程管理`}
+        subtitle={`共 ${ports.length} 条记录${query.trim() || proto !== 'ALL' || connStateFilter !== 'ALL' ? `（当前显示 ${filtered.length} 条）` : ''}，点击 PID 跳转进程或右侧一键释放端口`}
         actions={
           <>
             <div className="relative">
@@ -655,6 +676,15 @@ export const PortsPage: React.FC = () => {
               <option value="ALL">TCP + UDP</option>
               <option value="TCP">仅 TCP</option>
               <option value="UDP">仅 UDP</option>
+            </select>
+            <select
+              value={connStateFilter}
+              onChange={(e) => setConnStateFilter(e.target.value as 'ALL' | 'LISTEN' | 'ESTABLISHED')}
+              className="input-field px-2.5 py-1.5 text-[12px]"
+            >
+              <option value="ALL">全部状态</option>
+              <option value="LISTEN">监听中 (LISTEN)</option>
+              <option value="ESTABLISHED">已连接</option>
             </select>
             <button onClick={() => void load()} className="btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-[12px] whitespace-nowrap cursor-pointer">
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> 刷新
@@ -688,6 +718,7 @@ export const PortsPage: React.FC = () => {
                   <th onClick={() => toggleSort('processName')} className="cursor-pointer hover:text-[var(--accent)]">
                     关联进程 {sortState.key === 'processName' ? (sortState.asc ? '↑' : '↓') : ''}
                   </th>
+                  <th className="text-right">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -724,6 +755,19 @@ export const PortsPage: React.FC = () => {
                       )}
                     </td>
                     <td className="font-medium">{p.processName || '-'}</td>
+                    <td className="text-right">
+                      {p.pid > 0 ? (
+                        <button
+                          onClick={() => void handleKillByPort(p)}
+                          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-red-400 hover:bg-red-500/15 cursor-pointer"
+                          title={`结束进程 PID ${p.pid} 以释放端口 ${p.localPort}`}
+                        >
+                          <Trash2 size={11} /> 释放
+                        </button>
+                      ) : (
+                        <span className="opacity-35 text-[11px]">-</span>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

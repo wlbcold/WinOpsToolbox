@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::core::{decode_cmd_output, hidden_command};
@@ -440,4 +440,101 @@ pub fn read_log_tail(file_path: &str, from_offset: Option<u64>, max_bytes: usize
         file_size,
         truncated,
     })
+}
+
+// ---------- Windows System Proxy & Quick Consoles ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WinProxyConfig {
+    pub enabled: bool,
+    pub server: String,
+    pub override_list: String,
+}
+
+pub fn get_system_proxy() -> Result<WinProxyConfig, String> {
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$p = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+[PSCustomObject]@{
+  enabled = ($p.ProxyEnable -eq 1)
+  server = [string]($p.ProxyServer)
+  overrideList = [string]($p.ProxyOverride)
+} | ConvertTo-Json -Compress
+"#;
+    let out = hidden_command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|e| format!("读取系统代理失败: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    serde_json::from_str(&text).map_err(|e| format!("解析代理配置失败: {e} ({text})"))
+}
+
+pub fn set_system_proxy(enabled: bool, server: &str, override_list: &str) -> Result<(), String> {
+    let safe_srv = server.trim().replace('\'', "''");
+    let safe_ovr = override_list.trim().replace('\'', "''");
+    let flag = if enabled { 1 } else { 0 };
+    let script = format!(
+        r#"
+$k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+Set-ItemProperty -Path $k -Name ProxyEnable -Value {flag} -Type DWord
+Set-ItemProperty -Path $k -Name ProxyServer -Value '{safe_srv}' -Type String
+Set-ItemProperty -Path $k -Name ProxyOverride -Value '{safe_ovr}' -Type String
+Add-Type -MemberDefinition '[DllImport("wininet.dll")] public static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);' -Name WinInet -Namespace WinOps -ErrorAction SilentlyContinue
+[WinOps.WinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
+[WinOps.WinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
+"#
+    );
+    let out = hidden_command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| format!("修改系统代理失败: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("设置代理失败: {}", decode_cmd_output(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
+pub fn flush_dns_cache() -> Result<String, String> {
+    let out = hidden_command("ipconfig")
+        .arg("/flushdns")
+        .output()
+        .map_err(|e| format!("刷新 DNS 失败: {e}"))?;
+    Ok(decode_cmd_output(&out.stdout).trim().to_string())
+}
+
+pub fn get_ip_summary() -> Result<String, String> {
+    let out = hidden_command("ipconfig")
+        .arg("/all")
+        .output()
+        .map_err(|e| format!("获取网卡配置失败: {e}"))?;
+    Ok(decode_cmd_output(&out.stdout).trim().to_string())
+}
+
+pub fn launch_system_console(target: &str) -> Result<(), String> {
+    let allowed = match target {
+        "services.msc" | "taskschd.msc" | "ncpa.cpl" | "sysdm.cpl" | "devmgmt.msc"
+        | "eventvwr.msc" | "compmgmt.msc" | "regedit.exe" | "cmd.exe" | "powershell.exe" => target,
+        other => return Err(format!("不允许启动未白名单化的命令: {other}")),
+    };
+    #[cfg(target_os = "windows")]
+    {
+        if allowed.ends_with(".msc") || allowed.ends_with(".cpl") {
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", allowed])
+                .spawn()
+                .map_err(|e| format!("启动 {allowed} 失败: {e}"))?;
+        } else {
+            std::process::Command::new("cmd")
+                .args(["/C", "start", allowed])
+                .spawn()
+                .map_err(|e| format!("启动 {allowed} 失败: {e}"))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = allowed;
+        Err("仅支持 Windows 系统".to_string())
+    }
 }

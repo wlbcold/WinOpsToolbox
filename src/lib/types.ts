@@ -655,3 +655,9 @@ export interface UpdateCheckResult {
   releaseNotes: string;
   publishedAt: string;
 }
+
+export interface WinProxyConfig {
+  enabled: boolean;
+  server: string;
+  overrideList: string;
+}

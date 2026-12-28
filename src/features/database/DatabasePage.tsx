@@ -198,10 +198,13 @@ export const DatabasePage: React.FC = () => {
   const historyResize = useResizableWidth('winops_db_history_width_v1', 260, 190, 560, 'right');
   const [splitRatio, setSplitRatio] = useState(50);
   const [sortState, setSortState] = useState<{ colIdx: number; asc: boolean } | null>(null);
+  const [sqlResultFilter, setSqlResultFilter] = useState('');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
 
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const resultScrollRef = useRef<HTMLDivElement>(null);
+  const draftsLoadedRef = useRef(false);
+  const draftSaveTimerRef = useRef<number | null>(null);
 
   const setLoading = (key: string, busy: boolean) => {
     setLoadingKeys((prev) => {
@@ -301,8 +304,55 @@ export const DatabasePage: React.FC = () => {
 
   useEffect(() => {
     void loadConnections();
+    // Restore saved SQL drafts so open queries survive restarts
+    if (isTauriEnv() && !draftsLoadedRef.current) {
+      draftsLoadedRef.current = true;
+      api
+        .listSqlDrafts()
+        .then((drafts) => {
+          if (drafts.length === 0) return;
+          const restored: WorkbenchTab[] = drafts.map((d) => ({
+            id: d.id,
+            kind: 'sql',
+            title: d.title || '查询',
+            connectionId: d.connectionId || '',
+            databaseName: d.databaseName || '',
+            content: d.content || '',
+            result: null,
+            error: '',
+            running: false,
+          }));
+          setTabs(restored);
+          setActiveTabId(restored[0].id);
+        })
+        .catch(() => {});
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Auto-save open SQL tabs to SQLite drafts (debounced)
+  useEffect(() => {
+    if (!isTauriEnv() || !draftsLoadedRef.current) return;
+    if (draftSaveTimerRef.current !== null) window.clearTimeout(draftSaveTimerRef.current);
+    draftSaveTimerRef.current = window.setTimeout(() => {
+      const sqlTabs = tabs.filter((t): t is Extract<WorkbenchTab, { kind: 'sql' }> => t.kind === 'sql');
+      for (const t of sqlTabs) {
+        if (!t.content.trim() && t.id === 'sql-init') continue;
+        void api
+          .saveSqlDraft({
+            id: t.id,
+            connectionId: t.connectionId,
+            databaseName: t.databaseName,
+            title: t.title,
+            content: t.content,
+          })
+          .catch(() => {});
+      }
+    }, 800);
+    return () => {
+      if (draftSaveTimerRef.current !== null) window.clearTimeout(draftSaveTimerRef.current);
+    };
+  }, [tabs]);
 
   const loadHistory = useCallback(async (connId?: string) => {
     if (!isTauriEnv()) return;
@@ -384,6 +434,10 @@ export const DatabasePage: React.FC = () => {
   };
 
   const closeTab = (id: string) => {
+    const target = tabs.find((t) => t.id === id);
+    if (target?.kind === 'sql' && isTauriEnv()) {
+      void api.deleteSqlDraft(id).catch(() => {});
+    }
     setTabs((prev) => {
       if (prev.length <= 1) return prev;
       const next = prev.filter((t) => t.id !== id);
@@ -395,6 +449,19 @@ export const DatabasePage: React.FC = () => {
       return next;
     });
   };
+
+  // Ctrl+W closes the active tab when more than one tab is open
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w' && tabs.length > 1) {
+        e.preventDefault();
+        closeTab(activeTabId);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTabId, tabs]);
 
   const handleToggleConn = (conn: DbConnection) => {
     if (expandedConns.has(conn.id)) {
@@ -531,6 +598,7 @@ export const DatabasePage: React.FC = () => {
       }
 
       setSortState(null);
+      setSqlResultFilter('');
       updateSqlTab(tab.id, { running: true, error: '' });
       beginTask();
       try {
@@ -671,9 +739,13 @@ export const DatabasePage: React.FC = () => {
     return [...objs.tables, ...objs.views];
   }, [objectsByKey, sqlTab]);
 
-  // Sorted rows for SQL result grid
+  // Filtered + sorted rows for SQL result grid
   const sortedSqlRows = useMemo(() => {
-    const rows = sqlTab?.result?.rows ?? [];
+    const rawRows = sqlTab?.result?.rows ?? [];
+    const q = sqlResultFilter.trim().toLowerCase();
+    const rows = q
+      ? rawRows.filter((r) => r.some((v) => v !== null && cellToString(v).toLowerCase().includes(q)))
+      : rawRows;
     if (!sortState) return rows;
     return [...rows].sort((a, b) => {
       const av = a[sortState.colIdx];
@@ -684,7 +756,7 @@ export const DatabasePage: React.FC = () => {
       if (typeof av === 'number' && typeof bv === 'number') return sortState.asc ? av - bv : bv - av;
       return sortState.asc ? String(av).localeCompare(String(bv)) : String(bv).localeCompare(String(av));
     });
-  }, [sqlTab?.result?.rows, sortState]);
+  }, [sqlTab?.result?.rows, sqlResultFilter, sortState]);
 
   const rowVirtualizer = useVirtualizer({
     count: sortedSqlRows.length,
@@ -1078,6 +1150,13 @@ export const DatabasePage: React.FC = () => {
                     setActiveTabId(t.id);
                     syncSidebarToTab(t);
                   }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1 && tabs.length > 1) {
+                      e.preventDefault();
+                      closeTab(t.id);
+                    }
+                  }}
+                  title="点击切换并定位 · 鼠标中键或 Ctrl+W 关闭"
                   className="flex items-center gap-1.5 rounded-t-md px-3 py-1.5 text-[12px] cursor-pointer whitespace-nowrap transition"
                   style={{
                     background: act ? 'var(--bg-surface)' : 'transparent',
@@ -1340,14 +1419,33 @@ export const DatabasePage: React.FC = () => {
                             </span>
                             <span style={{ color: 'var(--text-secondary)' }}>
                               {activeTab.result.columns.length > 0
-                                ? `共 ${activeTab.result.rows.length} 行${activeTab.result.truncated ? '（已截断）' : ''}`
+                                ? sqlResultFilter.trim()
+                                  ? `匹配 ${sortedSqlRows.length} / ${activeTab.result.rows.length} 行${activeTab.result.truncated ? '（已截断）' : ''}`
+                                  : `共 ${activeTab.result.rows.length} 行${activeTab.result.truncated ? '（已截断）' : ''}`
                                 : activeTab.result.message}
                             </span>
                           </>
                         )}
                       </div>
                       {activeTab.result && activeTab.result.columns.length > 0 && (
-                        <div className="relative flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                        <div className="relative flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                          <div className="relative">
+                            <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 opacity-50" />
+                            <input
+                              value={sqlResultFilter}
+                              onChange={(e) => setSqlResultFilter(e.target.value)}
+                              placeholder="筛选结果..."
+                              className="input-field w-32 pl-6 pr-5 py-0.5 text-[11px]"
+                            />
+                            {sqlResultFilter && (
+                              <button
+                                onClick={() => setSqlResultFilter('')}
+                                className="absolute right-1.5 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer"
+                              >
+                                <X size={10} />
+                              </button>
+                            )}
+                          </div>
                           <button onClick={() => void handleExportSqlResult('tsv')} className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer">
                             <Copy size={11} /> 复制
                           </button>

@@ -327,7 +327,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <span style={{ color: 'var(--accent)' }}>后台任务 {activeTasks}</span>
           )}
           <span>离线可用 · 零云端依赖</span>
-          <span className="font-mono">v1.1.0</span>
+          <span className="font-mono">v1.2.0</span>
         </div>
       </footer>
     </div>

@@ -10,11 +10,14 @@ import {
   GitCompare,
   Hash,
   Link,
+  ListChecks,
+  Lock,
   Network,
   QrCode,
   Regex,
   Send,
   ShieldCheck,
+  Type,
 } from 'lucide-react';
 import { JsonFormatTool, SqlFormatTool } from './FormatTools';
 import { Base64Tool, JwtTool, TimestampTool, UrlTool, UuidTool } from './CodecTools';
@@ -28,16 +31,20 @@ import {
   HashPasswordTool,
   QrCodeTool,
 } from './ExtraTools';
+import { ChmodTool, EscapeCodecTool, ListToSqlTool } from './DailyTools';
 
 type ToolId =
   | 'json'
   | 'sql'
+  | 'list-sql'
   | 'convert'
   | 'diff'
   | 'base64'
   | 'url'
+  | 'escape'
   | 'jwt'
   | 'hash'
+  | 'chmod'
   | 'timestamp'
   | 'cron'
   | 'uuid'
@@ -49,12 +56,15 @@ type ToolId =
 const TOOLS: { id: ToolId; label: string; group: string; icon: React.ReactNode }[] = [
   { id: 'json', label: 'JSON 格式化', group: '格式化与对比', icon: <Braces size={15} /> },
   { id: 'sql', label: 'SQL 格式化', group: '格式化与对比', icon: <FileCode2 size={15} /> },
+  { id: 'list-sql', label: 'SQL IN 列表转换', group: '格式化与对比', icon: <ListChecks size={15} /> },
   { id: 'convert', label: 'YAML / TOML 互转', group: '格式化与对比', icon: <ArrowRightLeft size={15} /> },
   { id: 'diff', label: '文本 / JSON 对比', group: '格式化与对比', icon: <GitCompare size={15} /> },
   { id: 'base64', label: 'Base64 编解码', group: '编解码与安全', icon: <Binary size={15} /> },
   { id: 'url', label: 'URL 编解码', group: '编解码与安全', icon: <Link size={15} /> },
+  { id: 'escape', label: 'Unicode / HTML 转义', group: '编解码与安全', icon: <Type size={15} /> },
   { id: 'jwt', label: 'JWT 本地解析', group: '编解码与安全', icon: <ShieldCheck size={15} /> },
   { id: 'hash', label: 'Hash / 强密码', group: '编解码与安全', icon: <Hash size={15} /> },
+  { id: 'chmod', label: 'chmod 权限计算', group: '编解码与安全', icon: <Lock size={15} /> },
   { id: 'timestamp', label: '时间戳转换', group: '生成与网络', icon: <Clock size={15} /> },
   { id: 'cron', label: 'Cron 解析器', group: '生成与网络', icon: <CalendarClock size={15} /> },
   { id: 'uuid', label: 'UUID 生成', group: '生成与网络', icon: <Fingerprint size={15} /> },
@@ -121,12 +131,15 @@ export const DevToolsPage: React.FC = () => {
         <div className="surface-card flex-1 min-h-0 overflow-hidden flex flex-col">
           {active === 'json' && <JsonFormatTool />}
           {active === 'sql' && <SqlFormatTool />}
+          {active === 'list-sql' && <ListToSqlTool />}
           {active === 'convert' && <DataConvertTool />}
           {active === 'diff' && <DiffTool />}
           {active === 'base64' && <Base64Tool />}
           {active === 'url' && <UrlTool />}
+          {active === 'escape' && <EscapeCodecTool />}
           {active === 'jwt' && <JwtTool />}
           {active === 'hash' && <HashPasswordTool />}
+          {active === 'chmod' && <ChmodTool />}
           {active === 'timestamp' && <TimestampTool />}
           {active === 'cron' && <CronTool />}
           {active === 'uuid' && <UuidTool />}

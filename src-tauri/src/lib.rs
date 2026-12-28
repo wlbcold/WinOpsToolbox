@@ -1314,6 +1314,31 @@ fn log_read_tail(file_path: String, from_offset: Option<u64>, max_bytes: usize) 
     ops_win::read_log_tail(&file_path, from_offset, max_bytes)
 }
 
+#[tauri::command]
+fn sys_get_proxy() -> Result<ops_win::WinProxyConfig, String> {
+    ops_win::get_system_proxy()
+}
+
+#[tauri::command]
+fn sys_set_proxy(enabled: bool, server: String, override_list: String) -> Result<(), String> {
+    ops_win::set_system_proxy(enabled, &server, &override_list)
+}
+
+#[tauri::command]
+fn sys_flush_dns() -> Result<String, String> {
+    ops_win::flush_dns_cache()
+}
+
+#[tauri::command]
+fn sys_ip_summary() -> Result<String, String> {
+    ops_win::get_ip_summary()
+}
+
+#[tauri::command]
+fn sys_open_console(target: String) -> Result<(), String> {
+    ops_win::launch_system_console(&target)
+}
+
 // API Client SQLite commands
 #[tauri::command]
 fn api_list_envs(state: State<'_, AppState>) -> Result<Vec<ApiEnvDto>, String> {
@@ -1688,6 +1713,11 @@ pub fn run() {
             tasks_list,
             disk_scan_usage,
             log_read_tail,
+            sys_get_proxy,
+            sys_set_proxy,
+            sys_flush_dns,
+            sys_ip_summary,
+            sys_open_console,
             api_list_envs,
             api_save_env,
             api_delete_env,

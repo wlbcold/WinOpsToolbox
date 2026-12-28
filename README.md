@@ -10,8 +10,8 @@
 
 前往本仓库 **[Releases](https://github.com/wlbcold/WinOpsToolbox/releases)** 页面下载最新版本：
 
-- **安装版（推荐）**：`WinOps Toolbox_1.1.0_x64-setup.exe`（NSIS 安装器，支持简体中文 / English，仅当前用户安装）
-- **免安装单文件版**：`WinOpsToolbox-v1.1.0-portable-x64.exe`（双击即用）
+- **安装版（推荐）**：`WinOps Toolbox_1.2.0_x64-setup.exe`（NSIS 安装器，支持简体中文 / English，仅当前用户安装）
+- **免安装单文件版**：`WinOpsToolbox-v1.2.0-portable-x64.exe`（双击即用）
 
 > **便携模式**：在 `.exe` 同级目录创建一个名为 `.portable` 的空文件，应用数据（SQLite、日志、备份）会自动保存到同级 `./data/` 目录；默认保存在 `%APPDATA%\WinOpsToolbox\`。
 >
@@ -25,13 +25,15 @@
 - **工作台与系统监控**：CPU 总览/分核心、内存、磁盘、网卡实时速率与历史趋势图。
 - **进程管理**：搜索、排序、资源占用查看及结束进程。
 - **Windows 服务管理**：中文化状态/启动类型、按名称与状态筛选、排序、启动/停止/重启（自动处理 Windows CP936/GBK 编码输出，避免中文乱码）。
-- **端口占用**：TCP / UDP 监听与连接列表，支持筛选、排序及关联 PID 跳转进程管理。
-- **运维套件（v1.1.0 新增）**：
+- **端口占用**：TCP / UDP 监听与连接列表，支持协议与状态筛选、排序、关联 PID 跳转及**一键释放端口（结束占用进程）**。
+- **运维套件（v1.1.0 / v1.2.0）**：
   - **Hosts 多方案切换**：支持多组配置管理、一键写入并自动备份（`hosts-*.bak`）、历史回滚及自动刷新 DNS。
   - **环境变量与 PATH 编辑器**：用户/系统变量增删改，逐行编辑 `PATH`（去重、失效路径红色高亮、顺序调整）。
+  - **系统代理与快捷台（v1.2.0 新增）**：WinINET 系统代理开关与配置、一键刷新 DNS 缓存、读取本机 IP/网关/DNS、白名单启动常用 Windows 管理控制台（`services.msc` / `taskschd.msc` / `ncpa.cpl` / `regedit` 等）。
   - **启动项与计划任务**：查看/移除 `HKCU`/`HKLM` Run 及启动目录项，浏览非微软计划任务。
   - **轻量磁盘空间分析**：递归扫描目录/盘符占用分布（Top 120 项）。
   - **本地日志 Live Tail**：按字节偏移增量追踪大日志文件。
+  - **操作审计日志（v1.2.0 新增）**：完整可搜索、按模块筛选并支持导出 JSON 的本地操作历史。
 
 ### 2. 多数据库与中间件工作台（Navicat 风格）
 全部驱动采用纯 Rust + `rustls` 实现，无 OpenSSL / `aws-lc-sys` / `rdkafka` 原生动态库依赖：
@@ -49,18 +51,19 @@
 | **MQTT** | TCP / TLS 连接、订阅/取消订阅、QoS 0/1/2、Retain、实时消息流与 Hex/JSON 预览 |
 
 - **SQL 智能补全与安全保护**：输入 `fr` 自动提示 `FROM`，按 `Tab` 补全；支持只读连接后端硬性拦截、高危 DDL/无 `WHERE` 删除二次确认及 `PROD` 生产标签防误操作校验。
+- **日常效率增强（v1.2.0）**：Tab↔对象树高亮自动定位、表/字段注释直接展示、**Navicat 风格可视化筛选构建器**、**SQL 草稿自动保存与重启恢复**、`Ctrl+W`/中键关 Tab、查询结果即时关键字筛选、表数据定时自动刷新。
 - **SSH 隧道转发**：数据库 / 中间件连接支持绑定 SSH 跳板机自动建立本地 `127.0.0.1` 端口转发通道。
 
 ### 3. SSH / SFTP 远程终端（参考 Xshell / FinalShell）
 - 连接新建/编辑/复制/分组/搜索、密码与私钥认证、连接测试、`keyboard-interactive` 认证回退（兼容 JumpServer 等堡垒机）、**跳板机级联 (ProxyJump，最多 3 跳)**。
-- `xterm.js` 多标签终端（适配中文等宽字体间距）、**左右双分屏终端与批量命令广播**、快捷命令收藏、`known_hosts` 指纹管理与撤销。
+- `xterm.js` 多标签终端（适配中文等宽字体间距）、**左右双分屏终端与批量命令广播**、**`Ctrl+F` 输出搜索（上/下一个）、手动断开与导出 `.log`**、快捷命令收藏、`known_hosts` 指纹管理与撤销。
 - 顶部远程主机资源状态条、底部可拖拽停靠 SFTP 文件浏览器，支持**本地文件拖拽上传**、上传/下载/重命名/删除与在线文本编辑。
 
 ### 4. Docker 管理与网络诊断
 - **Docker**：本机容器列表、启停/重启/删除、实时日志、镜像列表与拉取/删除（依赖本机 Docker CLI）。
 - **网络诊断**：Ping、DNS 查询、TCP 端口批量探测、Traceroute、HTTP 探测、**SSL/TLS 证书检测**（过期剩余天数、SAN、颁发者、TLS 版本与证书链长度）。
 
-### 5. 开发工具箱（15 项纯本地离线）
+### 5. 开发工具箱（18 项纯本地离线）
 - **JSON 格式化**（美化 / 压缩 / Key 排序 / 转义与反转义 / 校验）
 - **SQL 格式化**（MySQL / PostgreSQL / SQL Server T-SQL / SQLite / 标准 SQL & ClickHouse）
 - **Base64 编解码**（UTF-8 中文安全、URL-safe 模式）
@@ -71,6 +74,7 @@
 - **正则表达式测试**（实时高亮、捕获组表格、常见预设、替换预览）
 - **接口请求（参考 Postman）**：经 Rust `reqwest` 发包无浏览器 CORS 限制，支持 **SQLite 集合持久化、环境变量 `{{var}}`、请求历史、multipart/form-data 文件上传、忽略自签名 TLS、URL↔Params 双向同步、cURL 自动解析导入**、Bearer/Basic Auth 与 **响应 JSON → TS/Java/Go/Rust 代码生成**。
 - **文本 / JSON Diff 对比**、**Cron 表达式解析**（5/6 位）、**YAML ↔ JSON ↔ TOML ↔ Properties 互转**、**Hash / HMAC（MD5/SHA-1/256/384/512）与强密码生成**、**IPv4 / CIDR 子网计算**、**离线二维码生成**。
+- **SQL `IN` / 列表批量转换器**（去重/去空/Excel 列一键转 SQL `IN`）、**Unicode / HTML 实体 / JSON 字符串转义**、**Linux `chmod` 权限计算器**（v1.2.0 新增）。
 
 ### 6. 个性化主题、托盘与数据迁移
 - 内置多套深浅色预设，支持自定义主题色、背景/面板/文字/边框颜色、圆角、界面密度、编辑器与终端字号。
@@ -110,7 +114,7 @@ npm run tauri:build
 
 打包完成后产物位于：
 - `src-tauri/target/release/winops-toolbox.exe`
-- `src-tauri/target/release/bundle/nsis/WinOps Toolbox_1.1.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/nsis/WinOps Toolbox_1.2.0_x64-setup.exe`
 
 ---
 

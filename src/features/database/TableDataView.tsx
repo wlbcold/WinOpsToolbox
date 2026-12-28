@@ -103,6 +103,7 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterRules, setFilterRules] = useState<FilterRule[]>([]);
   const [pageJump, setPageJump] = useState('1');
+  const [autoRefreshSec, setAutoRefreshSec] = useState(0);
 
   const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
   const [selectedColIdx, setSelectedColIdx] = useState<number | null>(null);
@@ -222,6 +223,18 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
     void loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connection.id, databaseName, tableName, page, pageSize, orderBy, orderDir, appliedWhere]);
+
+  // Auto-refresh timer (automatically pauses while user has unsaved edits or active editor modal)
+  useEffect(() => {
+    if (autoRefreshSec <= 0 || !isTauriEnv()) return;
+    const timer = window.setInterval(() => {
+      if (editStats.total === 0 && !editingCell && !modalEditor && !loading) {
+        void loadData();
+      }
+    }, autoRefreshSec * 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRefreshSec, editStats.total, editingCell, modalEditor, loading, loadData]);
 
   const totalPages = Math.max(1, Math.ceil((data?.totalCount ?? 0) / pageSize));
 
@@ -530,6 +543,22 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
         >
           <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
         </button>
+        <select
+          value={autoRefreshSec}
+          onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
+          className="input-field px-1.5 py-1 text-[11px] font-mono"
+          style={{
+            color: autoRefreshSec > 0 ? 'var(--accent)' : undefined,
+            borderColor: autoRefreshSec > 0 ? 'var(--accent)' : undefined,
+          }}
+          title="定时自动刷新（有未提交修改时自动暂停）"
+        >
+          <option value={0}>手动</option>
+          <option value={3}>3s</option>
+          <option value={5}>5s</option>
+          <option value={10}>10s</option>
+          <option value={30}>30s</option>
+        </select>
 
         <div className="h-4 w-px mx-0.5" style={{ background: 'var(--border)' }} />
 

@@ -54,6 +54,7 @@ import type {
   TcpCheckResult,
   TlsCertInfo,
   UpdateCheckResult,
+  WinProxyConfig,
 } from './types';
 
 export function isTauriEnv(): boolean {
@@ -450,6 +451,12 @@ export const api = {
   diskScanUsage: (root: string) => call<DiskUsageNode[]>('disk_scan_usage', { root }),
   logReadTail: (filePath: string, fromOffset: number | null, maxBytes = 128 * 1024) =>
     call<LogTailChunk>('log_read_tail', { filePath, fromOffset, maxBytes }),
+  sysGetProxy: () => call<WinProxyConfig>('sys_get_proxy'),
+  sysSetProxy: (enabled: boolean, server: string, overrideList: string) =>
+    call<void>('sys_set_proxy', { enabled, server, overrideList }),
+  sysFlushDns: () => call<string>('sys_flush_dns'),
+  sysIpSummary: () => call<string>('sys_ip_summary'),
+  sysOpenConsole: (target: string) => call<void>('sys_open_console', { target }),
 
   // API Client SQLite persistence
   apiListEnvs: () => call<ApiEnv[]>('api_list_envs'),

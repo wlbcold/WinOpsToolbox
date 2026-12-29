@@ -8,6 +8,7 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  Sparkles,
   Square,
   Trash2,
   X,
@@ -19,7 +20,7 @@ import { useAppStore } from '@/store/useAppStore';
 import type { DockerContainer, DockerImage, DockerStatus } from '@/lib/types';
 
 export const DockerPage: React.FC = () => {
-  const { pushToast, confirm } = useAppStore();
+  const { pushToast, confirm, openAiWithPrompt } = useAppStore();
   const [status, setStatus] = useState<DockerStatus | null>(null);
   const [containers, setContainers] = useState<DockerContainer[]>([]);
   const [images, setImages] = useState<DockerImage[]>([]);
@@ -343,6 +344,24 @@ export const DockerPage: React.FC = () => {
                 placeholder="关键字过滤..."
                 className="input-field w-48 px-2.5 py-1 text-[12px]"
               />
+              <button
+                onClick={() => {
+                  const lines = logsModal.text.split('\n');
+                  const matched = logsModal.filter
+                    ? lines.filter((l) => l.toLowerCase().includes(logsModal.filter.toLowerCase()))
+                    : lines.slice(-120);
+                  const snippet = matched.join('\n').slice(-4500);
+                  openAiWithPrompt(
+                    `请分析以下 Docker 容器「${logsModal.title}」的日志，定位可能的报错原因、关键日志行及排查建议（如给出验证命令请放 bash 代码块）：\n\`\`\`log\n${snippet || '（当前过滤条件下无日志）'}\n\`\`\``,
+                    true,
+                  );
+                }}
+                className="btn-ghost flex items-center gap-1 px-2.5 py-1 text-[11.5px] cursor-pointer whitespace-nowrap"
+                style={{ color: 'var(--accent)' }}
+                title="将过滤后日志（或最近 120 行）发给右侧 AI 分析报错"
+              >
+                <Sparkles size={12} /> AI 分析报错
+              </button>
               <button
                 onClick={async () => {
                   const text = await api.getDockerContainerLogs(logsModal.id, 300);

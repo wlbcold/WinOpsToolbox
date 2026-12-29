@@ -1,5 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AiChatResponse,
+  AiConfig,
+  AiDbContext,
+  AiMessageRecord,
+  AiSshContext,
   ApiEnv,
   ApiHistoryRecord,
   ApiRequestRecord,
@@ -457,6 +462,24 @@ export const api = {
   sysFlushDns: () => call<string>('sys_flush_dns'),
   sysIpSummary: () => call<string>('sys_ip_summary'),
   sysOpenConsole: (target: string) => call<void>('sys_open_console', { target }),
+
+  // AI Assistant
+  aiGetConfig: () => call<AiConfig>('ai_get_config'),
+  aiSaveConfig: (config: Omit<AiConfig, 'hasApiKey'> & { apiKey?: string }) =>
+    call<AiConfig>('ai_save_config', { config }),
+  aiClearApiKey: () => call<void>('ai_clear_api_key'),
+  aiTestConnection: (config: Omit<AiConfig, 'hasApiKey'> & { apiKey?: string }) =>
+    call<string>('ai_test_connection', { config }),
+  aiListModels: (config: Omit<AiConfig, 'hasApiKey'> & { apiKey?: string }) =>
+    call<string[]>('ai_list_models', { config }),
+  aiChat: (req: {
+    prompt: string;
+    history: { role: string; content: string }[];
+    dbContext: AiDbContext | null;
+    sshContext?: AiSshContext | null;
+  }) => call<AiChatResponse>('ai_chat', { req }),
+  aiListMessages: (limit = 60) => call<AiMessageRecord[]>('ai_list_messages', { limit }),
+  aiClearMessages: () => call<void>('ai_clear_messages'),
 
   // API Client SQLite persistence
   apiListEnvs: () => call<ApiEnv[]>('api_list_envs'),

@@ -10,6 +10,7 @@ import {
   Network,
   QrCode,
   RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 import { copyToClipboard, downloadTextFile } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
@@ -26,6 +27,7 @@ import {
 // ---------- 1. Diff Tool ----------
 
 export const DiffTool: React.FC = () => {
+  const openAiWithPrompt = useAppStore((s) => s.openAiWithPrompt);
   const [left, setLeft] = useState('{\n  "host": "127.0.0.1",\n  "port": 3306,\n  "timeout": 5\n}');
   const [right, setRight] = useState('{\n  "host": "10.0.0.8",\n  "port": 3306,\n  "timeout": 15,\n  "tls": true\n}');
   const [ignoreWs, setIgnoreWs] = useState(false);
@@ -67,6 +69,27 @@ export const DiffTool: React.FC = () => {
           <span className="text-emerald-400">+{added} 新增</span>
           <span className="text-red-400">-{removed} 删除</span>
           <GitCompare size={13} className="opacity-60" />
+          <button
+            onClick={() => {
+              const diffLines = lines
+                .filter((l) => l.kind !== 'equal')
+                .map((l) => `${l.kind === 'add' ? '+' : '-'} ${l.text}`)
+                .join('\n')
+                .slice(0, 3800);
+              const payload = diffLines
+                ? `以下是 A → B 的变更行（+${added} / -${removed}）：\n\`\`\`diff\n${diffLines}\n\`\`\``
+                : `两侧文本暂无行级差异。\nA：\n\`\`\`\n${left.slice(0, 1500)}\n\`\`\``;
+              openAiWithPrompt(
+                `请总结以下配置/文本变更的核心差异、潜在线上风险以及上线前检查建议：\n${payload}`,
+                true,
+              );
+            }}
+            className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] font-sans cursor-pointer whitespace-nowrap"
+            style={{ color: 'var(--accent)' }}
+            title="让 AI 总结本次变更差异与潜在风险"
+          >
+            <Sparkles size={11} /> AI 总结差异与风险
+          </button>
         </div>
       </div>
 
@@ -110,6 +133,7 @@ const CRON_PRESETS = [
 ];
 
 export const CronTool: React.FC = () => {
+  const openAiWithPrompt = useAppStore((s) => s.openAiWithPrompt);
   const [expr, setExpr] = useState('*/5 * * * *');
   const parsed = useMemo(() => {
     try { return { data: parseCronSchedule(expr, 10), error: '' }; }
@@ -125,6 +149,19 @@ export const CronTool: React.FC = () => {
             {lbl}
           </button>
         ))}
+        <button
+          onClick={() =>
+            openAiWithPrompt(
+              `请帮我生成 Cron 表达式（同时给出 5 段标准 Linux Cron 和 6 段 Spring Cron，并说明含义）。当前表达式为 \`${expr}\`，我的调度需求是：`,
+              false,
+            )
+          }
+          className="btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] cursor-pointer whitespace-nowrap"
+          style={{ color: 'var(--accent)' }}
+          title="用 AI 根据自然语言生成 Cron 表达式"
+        >
+          <Sparkles size={12} /> AI 生成 Cron
+        </button>
       </div>
 
       {parsed.error ? (

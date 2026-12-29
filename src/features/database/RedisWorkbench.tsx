@@ -10,6 +10,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Terminal,
   Trash2,
   X,
@@ -50,7 +51,7 @@ const TYPE_COLOR: Record<string, string> = {
 };
 
 export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) => {
-  const { pushToast, confirm } = useAppStore();
+  const { pushToast, confirm, openAiWithPrompt } = useAppStore();
   const [dbs, setDbs] = useState<RedisDbInfo[]>([]);
   const [dbIndex, setDbIndex] = useState(() => Number.parseInt(connection.databaseName || '0', 10) || 0);
   const [pattern, setPattern] = useState('*');
@@ -702,9 +703,29 @@ export const RedisWorkbench: React.FC<RedisWorkbenchProps> = ({ connection }) =>
       {bigKeyOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.62)' }} onClick={() => setBigKeyOpen(false)}>
           <div className="flex max-h-[82vh] w-full max-w-3xl flex-col p-5 shadow-2xl" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-lg)' }} onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-3 shrink-0">
+            <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
               <h3 className="text-[14.5px] font-semibold">大 Key 内存分析 (db{dbIndex} · MEMORY USAGE)</h3>
-              <button onClick={() => setBigKeyOpen(false)} className="cursor-pointer"><X size={15} /></button>
+              <div className="flex items-center gap-2">
+                <button
+                  disabled={bigKeys.length === 0}
+                  onClick={() => {
+                    const summary = bigKeys
+                      .slice(0, 30)
+                      .map((k) => `- ${k.key} | type=${k.keyType} | ttl=${k.ttl < 0 ? '永久' : `${k.ttl}s`} | size=${formatBytes(k.bytes)}`)
+                      .join('\n');
+                    openAiWithPrompt(
+                      `以下是 Redis db${dbIndex}（匹配模式 \`${bigKeyPattern || '*'}\`）扫描出的 Top 大 Key 列表，请分析内存分布特征、无过期时间风险，并给出拆分与 TTL 治理建议（不要直接建议 FLUSHDB）：\n${summary}`,
+                      true,
+                    );
+                  }}
+                  className="btn-ghost flex items-center gap-1 px-2.5 py-1 text-[11.5px] cursor-pointer disabled:opacity-40"
+                  style={{ color: 'var(--accent)' }}
+                  title="将当前大 Key 扫描结果发给 AI 分析治理建议"
+                >
+                  <Sparkles size={12} /> AI 分析
+                </button>
+                <button onClick={() => setBigKeyOpen(false)} className="cursor-pointer"><X size={15} /></button>
+              </div>
             </div>
             <div className="flex gap-2 mb-3 shrink-0">
               <input

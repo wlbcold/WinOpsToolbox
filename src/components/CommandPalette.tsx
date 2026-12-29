@@ -13,6 +13,7 @@ import {
   Server,
   Settings,
   SlidersHorizontal,
+  Sparkles,
   Terminal,
 } from 'lucide-react';
 import { THEME_PRESETS } from '@/lib/theme';
@@ -33,6 +34,8 @@ export const CommandPalette: React.FC = () => {
   const setOpen = useAppStore((s) => s.setCommandPaletteOpen);
   const setActivePage = useAppStore((s) => s.setActivePage);
   const setThemePreset = useAppStore((s) => s.setThemePreset);
+  const setAiDrawerOpen = useAppStore((s) => s.setAiDrawerOpen);
+  const openAiSettings = useAppStore((s) => s.openAiSettings);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
 
@@ -74,6 +77,8 @@ export const CommandPalette: React.FC = () => {
       { id: 'nav-ops', group: '页面跳转', label: 'Windows 运维套件', hint: 'Hosts / 环境变量 / 启动项 / 磁盘分析 / 日志追踪', icon: <SlidersHorizontal size={15} />, run: go('ops-tools') },
       { id: 'nav-dev', group: '页面跳转', label: '开发工具箱', hint: '15 项工具：JSON / Diff / Cron / YAML / Hash / API', icon: <Hammer size={15} />, run: go('devtools') },
       { id: 'nav-set', group: '页面跳转', label: '设置与自定义配色', hint: '外观 / 备份 / 路径', icon: <Palette size={15} />, run: go('settings') },
+      { id: 'ai-toggle', group: 'AI 助手', label: '打开 / 收起 AI 运维助手', hint: 'Ctrl+J · 生成 SQL / 查进程端口', icon: <Sparkles size={15} />, run: () => { setAiDrawerOpen(true); setOpen(false); } },
+      { id: 'ai-settings', group: 'AI 助手', label: '配置 AI 模型与隐私', hint: 'Ollama / DeepSeek / 通义 / 智谱', icon: <Sparkles size={15} />, run: () => { openAiSettings(); setOpen(false); } },
     ];
     const themeActions: PaletteAction[] = THEME_PRESETS.map((p) => ({
       id: `theme-${p.id}`,

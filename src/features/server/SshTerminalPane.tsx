@@ -15,6 +15,7 @@ import {
   FolderOpen,
   RotateCw,
   Search,
+  Sparkles,
   Unplug,
   X,
 } from 'lucide-react';
@@ -49,7 +50,7 @@ export const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
   const fitRef = useRef<FitAddon | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
 
-  const { theme, effectiveMode, pushToast, confirm } = useAppStore();
+  const { theme, effectiveMode, pushToast, confirm, openAiWithPrompt } = useAppStore();
   const [status, setStatus] = useState<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
   const [connectSeq, setConnectSeq] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -286,6 +287,19 @@ export const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
           <button onClick={() => termRef.current?.clear()} className="btn-ghost p-1 cursor-pointer" title="清屏">
             <Eraser size={12} />
           </button>
+          <button
+            onClick={() =>
+              openAiWithPrompt(
+                `目标 SSH 主机：${server.name} (${server.username}@${server.host}:${server.port})\n请帮我写一条 Linux 命令：`,
+                false,
+              )
+            }
+            className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer"
+            style={{ color: 'var(--accent)' }}
+            title="打开 AI 辅助生成 SSH 命令（仅填入终端不自动回车）"
+          >
+            <Sparkles size={11} /> AI 命令
+          </button>
           {status === 'connected' && (
             <button
               onClick={() => {
@@ -356,6 +370,27 @@ export const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
           </button>
           <button onClick={() => { void handlePaste(); setCtx(null); }} className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-[var(--hover-bg)] cursor-pointer">
             粘贴
+          </button>
+          <button
+            onClick={() => {
+              const sel = termRef.current?.getSelection()?.trim() || '';
+              if (!sel) {
+                pushToast({ type: 'warning', title: '请先在终端中拖选要解释的输出内容' });
+                setCtx(null);
+                return;
+              }
+              const snippet = sel.slice(0, 4000);
+              const truncated = sel.length > 4000 ? '\n（已截取前 4000 字符）' : '';
+              openAiWithPrompt(
+                `请帮我解释以下来自 SSH 主机 ${server.name} (${server.host}) 的终端输出，指出关键报错原因与排查建议（如需补充检查命令请给出 bash 代码块）：\n\`\`\`text\n${snippet}\n\`\`\`${truncated}`,
+                true,
+              );
+              setCtx(null);
+            }}
+            className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-[var(--hover-bg)] cursor-pointer"
+            style={{ color: 'var(--accent)' }}
+          >
+            <Sparkles size={12} /> AI 解释选中输出
           </button>
           <button onClick={() => { termRef.current?.clear(); setCtx(null); }} className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left hover:bg-[var(--hover-bg)] cursor-pointer">
             <Eraser size={12} /> 清屏

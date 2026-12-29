@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Copy } from 'lucide-react';
+import { Copy, Sparkles } from 'lucide-react';
 import { copyToClipboard } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
 
@@ -14,7 +14,7 @@ const PRESETS = [
 ];
 
 export const RegexTool: React.FC = () => {
-  const pushToast = useAppStore((s) => s.pushToast);
+  const { pushToast, openAiWithPrompt } = useAppStore();
   const [pattern, setPattern] = useState('(\\w+@[\\w.-]+\\.\\w+)');
   const [flags, setFlags] = useState('gi');
   const [text, setText] = useState('联系邮箱：alice@winops.local、ops@company.cn\n节点 IP：192.168.1.10 / 10.0.0.22\n手机：13800138000\n日期：2026-12-24');
@@ -78,6 +78,20 @@ export const RegexTool: React.FC = () => {
         </div>
         <button onClick={async () => { await copyToClipboard(pattern); pushToast({ type: 'success', title: '已复制正则' }); }} className="btn-ghost p-2 cursor-pointer" title="复制正则">
           <Copy size={13} />
+        </button>
+        <button
+          onClick={() => {
+            const sample = text.slice(0, 600);
+            openAiWithPrompt(
+              `请帮我编写一条 JavaScript 正则表达式（flags: ${flags || 'g'}），当前正则为 \`${pattern}\`，示例文本：\n\`\`\`text\n${sample}\n\`\`\`\n我的匹配需求是：`,
+              false,
+            );
+          }}
+          className="btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] cursor-pointer whitespace-nowrap"
+          style={{ color: 'var(--accent)' }}
+          title="用 AI 根据自然语言需求生成正则"
+        >
+          <Sparkles size={12} /> AI 生成正则
         </button>
       </div>
 

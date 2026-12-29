@@ -24,6 +24,7 @@ import {
 import { EmptyState, EnvBadge } from '@/components/Common';
 import { ResizeHandle, useResizableWidth } from '@/components/ResizeHandle';
 import { api, isTauriEnv } from '@/lib/ipc';
+import { copyToClipboard } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
 import type {
   CommandFavorite,
@@ -45,7 +46,7 @@ const BUILTIN_QUICK_CMDS = [
 ];
 
 export const ServerPage: React.FC = () => {
-  const { pushToast, confirm } = useAppStore();
+  const { pushToast, confirm, setAiSshContext, setAiSshBridge } = useAppStore();
   const [servers, setServers] = useState<ServerProfile[]>([]);
   const [knownHosts, setKnownHosts] = useState<KnownHostRecord[]>([]);
   const [cmdFavs, setCmdFavs] = useState<CommandFavorite[]>([]);
@@ -109,6 +110,89 @@ export const ServerPage: React.FC = () => {
   const activeServer = activeSession
     ? servers.find((x) => x.id === activeSession.server.id) ?? activeSession.server
     : servers.find((s) => s.id === selectedServerId) ?? null;
+
+  useEffect(() => {
+    if (activeServer) {
+      setAiSshContext({
+        name: activeServer.name,
+        host: activeServer.host,
+        port: activeServer.port,
+        username: activeServer.username,
+      });
+    } else {
+      setAiSshContext(null);
+    }
+  }, [activeServer?.id, activeServer?.name, activeServer?.host, activeServer?.port, activeServer?.username, setAiSshContext]);
+
+  useEffect(() => {
+    setAiSshBridge({
+      sendToTerminal: (rawCmd: string) => {
+        const cleaned = rawCmd.replace(/[\r\n]+$/, '');
+        if (!cleaned.trim()) return;
+        if (cleaned.includes('\n') || cleaned.includes('\r')) {
+          void copyToClipboard(cleaned);
+          pushToast({
+            type: 'warning',
+            title: '检测到多行脚本，已改为复制到剪贴板',
+            detail: '为防止前几行自动回车执行，请检查后再粘贴到终端',
+          });
+          return;
+        }
+        if (!activeSessionId) {
+          void copyToClipboard(cleaned);
+          pushToast({ type: 'warning', title: '当前无活动 SSH 终端，已复制命令' });
+          return;
+        }
+        setFullSftpMode(false);
+        void api
+          .sshSendInput(activeSessionId, cleaned)
+          .then(() => {
+            pushToast({ type: 'success', title: '已填入终端输入行（未按回车，请确认后执行）' });
+          })
+          .catch((e) => {
+            pushToast({ type: 'error', title: '填入终端失败', detail: String(e) });
+          });
+      },
+      fillBroadcast: (rawCmd: string) => {
+        const cleaned = rawCmd.replace(/[\r\n]+$/, '');
+        if (!cleaned.trim()) return;
+        if (cleaned.includes('\n') || cleaned.includes('\r')) {
+          void copyToClipboard(cleaned);
+          pushToast({
+            type: 'warning',
+            title: '多行脚本不能直接填入单行广播框，已复制',
+          });
+          return;
+        }
+        if (sessions.length === 0) {
+          void copyToClipboard(cleaned);
+          pushToast({ type: 'warning', title: '请先打开至少一个 SSH 终端会话，已复制命令' });
+          return;
+        }
+        setFullSftpMode(false);
+        setBroadcastOpen(true);
+        setBroadcastCmd(cleaned);
+        pushToast({ type: 'info', title: '已填入广播框（未发送，请检查后回车）' });
+      },
+      saveQuickCmd: async (rawCmd: string) => {
+        const cleaned = rawCmd.trim();
+        if (!cleaned) return;
+        try {
+          const name = cleaned.length > 18 ? `${cleaned.slice(0, 18)}…` : cleaned;
+          await api.saveCommandFavorite({
+            name,
+            command: cleaned,
+            description: 'AI 生成命令',
+            riskLevel: 'readonly',
+          });
+          setCmdFavs(await api.listCommandFavorites());
+          pushToast({ type: 'success', title: '已保存到 SSH 快捷命令' });
+        } catch (e) {
+          pushToast({ type: 'error', title: '保存快捷命令失败', detail: String(e) });
+        }
+      },
+    });
+  }, [activeSessionId, sessions.length, pushToast, setAiSshBridge]);
 
   const existingGroups = useMemo(
     () => Array.from(new Set(['默认分组', ...servers.map((s) => s.groupName || '默认分组')])),

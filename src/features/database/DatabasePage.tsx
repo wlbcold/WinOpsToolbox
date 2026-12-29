@@ -24,6 +24,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Sparkles,
   Table2,
   Wand2,
   Wrench,
@@ -148,7 +149,16 @@ const objKey = (connId: string, dbName: string) => `${connId}::${dbName}`;
 const catKey = (connId: string, dbName: string, cat: string) => `${connId}::${dbName}::${cat}`;
 
 export const DatabasePage: React.FC = () => {
-  const { pushToast, confirm, beginTask, endTask } = useAppStore();
+  const {
+    pushToast,
+    confirm,
+    beginTask,
+    endTask,
+    setAiDbContext,
+    setAiSqlBridge,
+    openAiWithPrompt,
+    bumpTableDataRefresh,
+  } = useAppStore();
 
   const [connections, setConnections] = useState<DbConnection[]>([]);
   const [servers, setServers] = useState<ServerProfile[]>([]);
@@ -371,6 +381,7 @@ export const DatabasePage: React.FC = () => {
   useEffect(() => {
     const onClick = () => setExportMenuOpen(false);
     const onKey = (e: KeyboardEvent) => {
+      if (useAppStore.getState().activePage !== 'database') return;
       if (e.key === 'Escape') {
         setExportMenuOpen(false);
         setCellPreview(null);
@@ -424,13 +435,15 @@ export const DatabasePage: React.FC = () => {
     [],
   );
 
-  const openOrFocusTab = (newTab: WorkbenchTab) => {
+  const openOrFocusTab = (newTab: WorkbenchTab, keepTreeFocus = false) => {
     setTabs((prev) => {
       if (prev.some((t) => t.id === newTab.id)) return prev;
       return [...prev, newTab];
     });
     setActiveTabId(newTab.id);
-    syncSidebarToTab(newTab);
+    if (!keepTreeFocus) {
+      syncSidebarToTab(newTab);
+    }
   };
 
   const closeTab = (id: string) => {
@@ -450,9 +463,10 @@ export const DatabasePage: React.FC = () => {
     });
   };
 
-  // Ctrl+W closes the active tab when more than one tab is open
+  // Ctrl+W closes the active tab when more than one tab is open (scoped to database page)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (useAppStore.getState().activePage !== 'database') return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w' && tabs.length > 1) {
         e.preventDefault();
         closeTab(activeTabId);
@@ -538,22 +552,30 @@ export const DatabasePage: React.FC = () => {
     });
   };
 
-  const handleNewQuery = (conn?: DbConnection, dbName?: string, initialSql = '') => {
+  const handleNewQuery = (
+    conn?: DbConnection,
+    dbName?: string,
+    initialSql = '',
+    keepTreeFocus = false,
+  ) => {
     const cid = conn?.id ?? activeConnId ?? connections[0]?.id ?? '';
     const db = dbName ?? (activeDbName || (cid ? databasesByConn[cid]?.[0]?.name ?? '' : ''));
     const count = tabs.filter((t) => t.kind === 'sql').length + 1;
     const id = `sql-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-    openOrFocusTab({
-      id,
-      kind: 'sql',
-      title: db ? `查询 ${count} (${db})` : `查询 ${count}`,
-      connectionId: cid,
-      databaseName: db,
-      content: initialSql,
-      result: null,
-      error: '',
-      running: false,
-    });
+    openOrFocusTab(
+      {
+        id,
+        kind: 'sql',
+        title: db ? `查询 ${count} (${db})` : `查询 ${count}`,
+        connectionId: cid,
+        databaseName: db,
+        content: initialSql,
+        result: null,
+        error: '',
+        running: false,
+      },
+      keepTreeFocus,
+    );
     if (cid && db && !objectsByKey[objKey(cid, db)]) {
       const c = getConn(cid);
       if (c) void fetchObjects(c, db, false);
@@ -738,6 +760,156 @@ export const DatabasePage: React.FC = () => {
     if (!objs) return [];
     return [...objs.tables, ...objs.views];
   }, [objectsByKey, sqlTab]);
+
+  // Keep global AI drawer synced with active database/table schema context & editor bridge
+  useEffect(() => {
+    const cid =
+      activeTab.kind === 'sql' ||
+      activeTab.kind === 'table-data' ||
+      activeTab.kind === 'table-structure' ||
+      activeTab.kind === 'objects'
+        ? activeTab.connectionId
+        : activeConnId;
+    const dbName =
+      activeTab.kind === 'sql' ||
+      activeTab.kind === 'table-data' ||
+      activeTab.kind === 'table-structure' ||
+      activeTab.kind === 'objects'
+        ? activeTab.databaseName
+        : activeDbName;
+    const tblName =
+      activeTab.kind === 'table-data' || activeTab.kind === 'table-structure'
+        ? activeTab.tableName
+        : activeTableName;
+    const conn = cid ? connections.find((c) => c.id === cid) : undefined;
+    const objs = cid && dbName ? objectsByKey[objKey(cid, dbName)] : undefined;
+    if (!conn || !dbName) {
+      setAiDbContext(null);
+      return;
+    }
+    const schemaTables = [...(objs?.tables ?? []), ...(objs?.views ?? [])].map((t) => ({
+      name: t.name,
+      comment: t.comment || '',
+      columns: t.columns.map((col) => ({
+        name: col.name,
+        dataType: col.dataType,
+        comment: col.comment || '',
+        isPrimaryKey: col.isPrimaryKey,
+      })),
+    }));
+    setAiDbContext({
+      connectionId: conn.id,
+      connectionName: conn.name,
+      dbType: conn.dbType,
+      databaseName: dbName,
+      tableName: tblName || '',
+      currentSql: activeTab.kind === 'sql' ? activeTab.content : '',
+      schemaTables,
+      includeSchema: true,
+    });
+  }, [activeTab, activeConnId, activeDbName, activeTableName, connections, objectsByKey, setAiDbContext]);
+
+  useEffect(() => {
+    setAiSqlBridge({
+      insertSql: (sql) => {
+        if (activeTab.kind === 'sql') {
+          updateSqlTab(activeTab.id, { content: sql });
+        } else {
+          const c = getConn(activeConnId);
+          // Preserve highlighted table focus in ObjectTree (e.g. stay on `test`)
+          handleNewQuery(c ?? undefined, activeDbName, sql, true);
+        }
+      },
+      newQuerySql: (sql) => {
+        const c = getConn(activeConnId);
+        handleNewQuery(c ?? undefined, activeDbName, sql, true);
+      },
+      runSql: async (rawSql) => {
+        const sql = rawSql.trim();
+        if (!sql || !isTauriEnv()) return;
+        const c = getConn(
+          activeTab.kind === 'sql' ||
+            activeTab.kind === 'table-data' ||
+            activeTab.kind === 'table-structure'
+            ? activeTab.connectionId
+            : activeConnId,
+        );
+        const db =
+          activeTab.kind === 'sql' ||
+          activeTab.kind === 'table-data' ||
+          activeTab.kind === 'table-structure'
+            ? activeTab.databaseName
+            : activeDbName;
+        if (!c) {
+          pushToast({ type: 'warning', title: '请先选择数据库连接' });
+          return;
+        }
+        const risk = await api.assessSqlRisk(c.id, sql);
+        if (risk.level === 'blocked') {
+          pushToast({ type: 'error', title: '已阻止执行', detail: risk.reasons.join('；') });
+          return;
+        }
+        let confirmed = false;
+        if (risk.level === 'danger' || risk.level === 'warning') {
+          const ok = await confirm({
+            title: risk.level === 'danger' ? 'AI 建议的高危 SQL 确认' : 'AI 建议的变更 SQL 确认',
+            message: `风险原因：\n${risk.reasons.map((r) => `• ${r}`).join('\n')}\n\n数据库：${db || '(未选库)'}\n${sql.slice(0, 360)}`,
+            danger: risk.level === 'danger' || c.envTag === 'PROD',
+            confirmLabel: '确认执行',
+            requireText:
+              risk.requiresTargetConfirm && c.envTag === 'PROD'
+                ? risk.suggestedTarget || 'CONFIRM'
+                : undefined,
+          });
+          if (!ok) return;
+          confirmed = true;
+        }
+        const isWriteOrDdl = /^\s*(INSERT|UPDATE|DELETE|REPLACE|ALTER|CREATE|DROP|TRUNCATE|RENAME)\b/i.test(sql);
+        // Stay on the current TableData tab when executing write SQL so changes appear immediately in place!
+        if (isWriteOrDdl && activeTab.kind === 'table-data') {
+          try {
+            const res = await api.executeSql(c.id, db || null, sql, c.defaultLimit || 1000, confirmed);
+            pushToast({
+              type: 'success',
+              title: `${res.message}（影响 ${res.affectedRows} 行）`,
+              detail: `${res.executionMs} ms · 已自动刷新当前表数据`,
+            });
+            bumpTableDataRefresh();
+            if (/^\s*(ALTER|CREATE|DROP|RENAME)\b/i.test(sql) && db) {
+              void fetchObjects(c, db, true);
+            }
+          } catch (e) {
+            pushToast({ type: 'error', title: 'SQL 执行失败', detail: String(e) });
+          }
+          return;
+        }
+        // For SELECT or while on SQL editor, open/reuse SQL tab while keeping ObjectTree table highlight intact!
+        if (activeTab.kind === 'sql') {
+          updateSqlTab(activeTab.id, { content: sql });
+          await handleRunSql({ ...activeTab, content: sql }, sql);
+        } else {
+          const count = tabs.filter((t) => t.kind === 'sql').length + 1;
+          const id = `sql-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          const newTab: Extract<WorkbenchTab, { kind: 'sql' }> = {
+            id,
+            kind: 'sql',
+            title: db ? `查询 ${count} (${db})` : `查询 ${count}`,
+            connectionId: c.id,
+            databaseName: db,
+            content: sql,
+            result: null,
+            error: '',
+            running: false,
+          };
+          openOrFocusTab(newTab, true);
+          await handleRunSql(newTab, sql);
+          if (isWriteOrDdl) bumpTableDataRefresh();
+        }
+      },
+    });
+    return () => setAiSqlBridge({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab.id, activeTab.kind, activeConnId, activeDbName, connections, tabs]);
 
   // Filtered + sorted rows for SQL result grid
   const sortedSqlRows = useMemo(() => {
@@ -1326,6 +1498,21 @@ export const DatabasePage: React.FC = () => {
                     >
                       EXPLAIN
                     </button>
+                    <button
+                      onClick={() =>
+                        openAiWithPrompt(
+                          activeTab.content.trim()
+                            ? ''
+                            : `请在当前数据库 ${activeTab.databaseName || ''} 中帮我生成 SQL：`,
+                          false,
+                        )
+                      }
+                      className="btn-ghost flex items-center gap-1 px-2 py-1 text-[12px] cursor-pointer"
+                      style={{ color: 'var(--accent)', borderColor: 'var(--accent)' }}
+                      title="打开 AI 助手生成/解释 SQL (Ctrl+J)"
+                    >
+                      <Sparkles size={12} /> AI 写 SQL
+                    </button>
                     {isTauriEnv() && (
                       <button
                         onClick={async () => {
@@ -1467,13 +1654,27 @@ export const DatabasePage: React.FC = () => {
                     </div>
 
                     {activeTab.error ? (
-                      <div className="p-4 font-mono text-[12.5px] text-red-400 selectable whitespace-pre-wrap overflow-auto">
-                        {activeTab.error}
+                      <div className="p-4 font-mono text-[12.5px] text-red-400 selectable whitespace-pre-wrap overflow-auto space-y-2">
+                        <div>{activeTab.error}</div>
                         {activeTab.error.includes('1046') && (
-                          <div className="mt-2 text-[12px] text-amber-300">
+                          <div className="text-[12px] text-amber-300">
                             提示：请在上方下拉框选择一个数据库，或在语句前加上 <code className="kbd-chip">USE 数据库名;</code>
                           </div>
                         )}
+                        <div>
+                          <button
+                            onClick={() =>
+                              openAiWithPrompt(
+                                `以下 SQL 执行报错了，请结合当前表结构分析原因并给出修正后的 SQL：\n\n报错信息：${activeTab.error}\n\n原 SQL：\n\`\`\`sql\n${activeTab.content}\n\`\`\``,
+                                true,
+                              )
+                            }
+                            className="btn-ghost inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-sans cursor-pointer"
+                            style={{ color: 'var(--accent)', borderColor: 'var(--accent)' }}
+                          >
+                            <Sparkles size={12} /> AI 一键修复此 SQL
+                          </button>
+                        </div>
                       </div>
                     ) : !activeTab.result ? (
                       <div className="flex flex-1 items-center justify-center text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>

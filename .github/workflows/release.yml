@@ -69,10 +69,12 @@ jobs:
             - **免安装便携版**：`WinOpsToolbox-*-portable-x64.exe`（双击即用；在同级目录放一个空文件 `.portable` 即可将配置与 SQLite 数据保存在本地 `./data/`）
 
             ## 主要功能
-            - 本机运维：系统监控、进程管理、Windows 服务管理（修复中文乱码）、端口占用
+            - **AI 运维与 SQL 助手（v1.3.0 新增）**：兼容本地 Ollama / LM Studio 及 DeepSeek / 通义 / 智谱 / 硅基流动 / 小米 MiMo / OpenAI；支持模型列表拉取、SQL 生成与报错修复、本机只读工具调用（进程/端口/服务/资源），并接入 SSH/SFTP、Docker 日志、正则/Cron/Diff/API、运维套件与 Mongo/Kafka/Redis（写操作/终端回车均须人工确认）
+            - **多模块状态保活**：切换数据库 / SSH / 运维套件 / 工具箱 / 网络诊断时保留选中状态、标签页、滚动位置与终端会话
+            - 本机运维：系统监控、进程管理、Windows 服务管理（修复中文乱码）、端口占用与一键释放、运维套件（Hosts / 环境变量 / 系统代理 / 启动项 / 磁盘分析 / 日志 Tail / 审计日志）
             - 数据库与中间件：MySQL / PostgreSQL / SQL Server / SQLite / ClickHouse / MongoDB / Redis（支持 TLS）/ Kafka / MQTT
-            - 远程运维：SSH 终端（兼容 JumpServer `keyboard-interactive`）与 SFTP 在线编辑
-            - Docker 管理与网络诊断
-            - 开发工具箱：JSON/SQL 格式化、Base64/URL/JWT、时间戳、UUID、正则测试、API 请求（支持 URL↔Params 同步与 cURL 自动解析）
-            - 自定义深浅色主题与 `Ctrl+K` 命令面板
+            - 远程运维：SSH 终端（兼容 JumpServer `keyboard-interactive`、分屏、广播、`Ctrl+F` 搜索与 `.log` 导出）与 SFTP 在线编辑
+            - Docker 管理与网络诊断（含 SSL/TLS 证书检测）
+            - 18 项离线开发工具箱：JSON/SQL 格式化、Base64/URL/JWT、时间戳、UUID、正则、API 请求（SQLite 集合/环境/历史/cURL 解析）、Diff、Cron、YAML/TOML 互转、Hash/强密码、CIDR、二维码、SQL IN、转义、chmod
+            - 自定义深浅色主题、`Ctrl+K` 命令面板、`Ctrl+J` AI 抽屉、托盘驻留与 `.winops` 加密备份
           files: release-dist/*

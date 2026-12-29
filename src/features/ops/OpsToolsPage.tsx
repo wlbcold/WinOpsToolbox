@@ -18,6 +18,7 @@ import {
   Save,
   ScrollText,
   SlidersHorizontal,
+  Sparkles,
   Terminal,
   Trash2,
   X,
@@ -370,7 +371,7 @@ const EnvVarsTab: React.FC = () => {
 // ---------- 3. Startup Items & Scheduled Tasks ----------
 
 const StartupTab: React.FC = () => {
-  const { pushToast, confirm } = useAppStore();
+  const { pushToast, confirm, openAiWithPrompt } = useAppStore();
   const [sub, setSub] = useState<'startup' | 'tasks'>('startup');
   const [startups, setStartups] = useState<StartupItem[]>([]);
   const [tasks, setTasks] = useState<ScheduledTaskItem[]>([]);
@@ -402,7 +403,7 @@ const StartupTab: React.FC = () => {
       <div className="flex-1 overflow-auto rounded-lg" style={{ border: '1px solid var(--border)' }}>
         {sub === 'startup' ? (
           <table className="data-table">
-            <thead><tr><th>名称</th><th>作用域</th><th>启动命令 / 路径</th><th className="w-16 text-right">删</th></tr></thead>
+            <thead><tr><th>名称</th><th>作用域</th><th>启动命令 / 路径</th><th className="w-28 text-right">操作</th></tr></thead>
             <tbody>
               {startups.map((it, i) => (
                 <tr key={i}>
@@ -410,21 +411,36 @@ const StartupTab: React.FC = () => {
                   <td className="text-[11px] opacity-75">{it.scope}</td>
                   <td className="font-mono text-[11.5px] max-w-[480px] truncate" title={it.command}>{it.command}</td>
                   <td className="text-right">
-                    <button
-                      onClick={async () => {
-                        const ok = await confirm({ title: `移除启动项「${it.name}」`, message: `位置：${it.location}`, danger: true, confirmLabel: '移除' });
-                        if (!ok) return;
-                        try {
-                          await api.startupRemoveItem(it.location, it.name);
-                          await loadAll();
-                        } catch (e) {
-                          pushToast({ type: 'error', title: '移除失败', detail: String(e) });
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        onClick={() =>
+                          openAiWithPrompt(
+                            `请帮我识别以下 Windows 开机启动项的来源、作用、是否安全可疑，以及禁用/保留建议（只做说明，不要帮我删）：\n- 名称：${it.name}\n- 作用域：${it.scope}\n- 位置：${it.location}\n- 命令：\`${it.command}\``,
+                            true,
+                          )
                         }
-                      }}
-                      className="text-red-400 cursor-pointer"
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                        className="btn-ghost flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] cursor-pointer whitespace-nowrap"
+                        style={{ color: 'var(--accent)' }}
+                        title="用 AI 识别该启动项用途与风险"
+                      >
+                        <Sparkles size={11} /> AI 识别
+                      </button>
+                      <button
+                        onClick={async () => {
+                          const ok = await confirm({ title: `移除启动项「${it.name}」`, message: `位置：${it.location}`, danger: true, confirmLabel: '移除' });
+                          if (!ok) return;
+                          try {
+                            await api.startupRemoveItem(it.location, it.name);
+                            await loadAll();
+                          } catch (e) {
+                            pushToast({ type: 'error', title: '移除失败', detail: String(e) });
+                          }
+                        }}
+                        className="text-red-400 cursor-pointer"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -432,13 +448,28 @@ const StartupTab: React.FC = () => {
           </table>
         ) : (
           <table className="data-table">
-            <thead><tr><th>任务名称</th><th>路径</th><th>状态</th></tr></thead>
+            <thead><tr><th>任务名称</th><th>路径</th><th>状态</th><th className="w-24 text-right">操作</th></tr></thead>
             <tbody>
               {tasks.map((t, i) => (
                 <tr key={i}>
                   <td className="font-semibold">{t.name}</td>
                   <td className="font-mono text-[11.5px] opacity-75">{t.path}</td>
                   <td className="font-mono text-[11.5px]">{t.state}</td>
+                  <td className="text-right">
+                    <button
+                      onClick={() =>
+                        openAiWithPrompt(
+                          `请帮我识别以下 Windows 计划任务的常见来源、作用、是否安全可疑，以及禁用/保留建议：\n- 名称：${t.name}\n- 路径：\`${t.path}\`\n- 状态：${t.state}`,
+                          true,
+                        )
+                      }
+                      className="btn-ghost inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] cursor-pointer whitespace-nowrap"
+                      style={{ color: 'var(--accent)' }}
+                      title="用 AI 识别该计划任务用途与风险"
+                    >
+                      <Sparkles size={11} /> AI 识别
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -520,7 +551,7 @@ const DiskUsageTab: React.FC = () => {
 // ---------- 5. Log File Live Tail Viewer ----------
 
 const LogTailTab: React.FC = () => {
-  const pushToast = useAppStore((s) => s.pushToast);
+  const { pushToast, openAiWithPrompt } = useAppStore();
   const [filePath, setFilePath] = useState('');
   const [lines, setLines] = useState<string[]>([]);
   const [tailing, setTailing] = useState(false);
@@ -590,6 +621,24 @@ const LogTailTab: React.FC = () => {
           <option value="INFO">INFO</option>
         </select>
         <input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="关键字过滤..." className="input-field w-40 px-2.5 py-1.5 text-[11.5px]" />
+        <button
+          disabled={lines.length === 0}
+          onClick={() => {
+            const errWarn = lines.filter((l) => /ERROR|WARN|EXCEPTION|FATAL|PANIC/i.test(l));
+            const picked = errWarn.length > 0 ? Array.from(new Set(errWarn.slice(-120))) : lines.slice(-120);
+            const snippet = picked.join('\n').slice(-4500);
+            const modeLabel = errWarn.length > 0 ? `去重后的 ERROR/WARN 关键行（共命中 ${errWarn.length} 行）` : '末尾日志行';
+            openAiWithPrompt(
+              `请分析以下本地日志文件 \`${filePath || 'log'}\` 的${modeLabel}，归纳主要报错、根因与排查建议：\n\`\`\`log\n${snippet}\n\`\`\``,
+              true,
+            );
+          }}
+          className="btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] cursor-pointer whitespace-nowrap disabled:opacity-45"
+          style={{ color: 'var(--accent)' }}
+          title="优先提取去重后的 ERROR/WARN 行发给 AI 分析"
+        >
+          <Sparkles size={12} /> AI 分析报错
+        </button>
       </div>
 
       <div ref={scrollRef} className="flex-1 overflow-auto rounded-lg p-3 font-mono text-[11.5px] leading-relaxed selectable" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>

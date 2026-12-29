@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -29,7 +30,7 @@ interface SftpBrowserProps {
 const QUICK_PATHS = ['/', '/root', '/home', '/etc', '/var/log', '/opt'];
 
 export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = false }) => {
-  const { pushToast, confirm } = useAppStore();
+  const { pushToast, confirm, openAiWithPrompt } = useAppStore();
   const [path, setPath] = useState('/');
   const [pathInput, setPathInput] = useState('/');
   const [filter, setFilter] = useState('');
@@ -380,6 +381,21 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="font-mono text-[13px] font-semibold truncate">{editingFile.path}</span>
               <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    const snippet = editingFile.content.slice(0, 4000);
+                    const truncNote = editingFile.content.length > 4000 ? '\n（文件较长，已截取前 4000 字符）' : '';
+                    openAiWithPrompt(
+                      `请检查远端主机 ${server.name} (${server.host}) 上的配置文件 \`${editingFile.path}\`，指出潜在语法错误、安全风险与优化建议：\n\`\`\`\n${snippet}\n\`\`\`${truncNote}`,
+                      true,
+                    );
+                  }}
+                  className="btn-ghost flex items-center gap-1 px-2.5 py-1 text-[12px] cursor-pointer"
+                  style={{ color: 'var(--accent)' }}
+                  title="发送配置内容至右侧 AI 助手检查（只读分析）"
+                >
+                  <Sparkles size={12} /> AI 检查配置
+                </button>
                 <button
                   disabled={editingFile.saving}
                   onClick={async () => {

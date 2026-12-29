@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::core::{now_iso, AppPathsInfo};
 use crate::security;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 pub fn init_database(paths: &AppPathsInfo) -> anyhow::Result<Connection> {
     let db_path = Path::new(&paths.db_path);
@@ -191,7 +191,19 @@ pub fn init_database(paths: &AppPathsInfo) -> anyhow::Result<Connection> {
             executed_at TEXT NOT NULL
         );
 
-        PRAGMA user_version = 3;
+        CREATE TABLE IF NOT EXISTS ai_message (
+            id TEXT PRIMARY KEY,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            sql_blocks_json TEXT NOT NULL DEFAULT '[]',
+            tool_calls_json TEXT NOT NULL DEFAULT '[]',
+            action_cards_json TEXT NOT NULL DEFAULT '[]',
+            model TEXT NOT NULL DEFAULT '',
+            latency_ms INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        PRAGMA user_version = 4;
         ",
     )?;
 
@@ -1229,6 +1241,102 @@ pub fn list_api_history(conn: &Connection, limit: i64) -> Result<Vec<ApiHistoryD
 
 pub fn clear_api_history(conn: &Connection) -> Result<(), String> {
     conn.execute("DELETE FROM api_history", [])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// AI Assistant Message Persistence
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMessageDto {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub sql_blocks_json: String,
+    pub tool_calls_json: String,
+    pub action_cards_json: String,
+    pub model: String,
+    pub latency_ms: i64,
+    pub created_at: String,
+}
+
+pub fn list_ai_messages(conn: &Connection, limit: i64) -> Result<Vec<AiMessageDto>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, role, content, sql_blocks_json, tool_calls_json, action_cards_json, model, latency_ms, created_at
+             FROM ai_message
+             ORDER BY created_at DESC
+             LIMIT ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![limit.clamp(1, 200)], |r| {
+            Ok(AiMessageDto {
+                id: r.get(0)?,
+                role: r.get(1)?,
+                content: r.get(2)?,
+                sql_blocks_json: r.get(3)?,
+                tool_calls_json: r.get(4)?,
+                action_cards_json: r.get(5)?,
+                model: r.get(6)?,
+                latency_ms: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out: Vec<AiMessageDto> = rows.flatten().collect();
+    out.reverse();
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn save_ai_message(
+    conn: &Connection,
+    role: &str,
+    content: &str,
+    sql_blocks_json: &str,
+    tool_calls_json: &str,
+    action_cards_json: &str,
+    model: &str,
+    latency_ms: i64,
+) -> Result<AiMessageDto, String> {
+    let id = Uuid::new_v4().to_string();
+    let created_at = now_iso();
+    conn.execute(
+        "INSERT INTO ai_message (id, role, content, sql_blocks_json, tool_calls_json, action_cards_json, model, latency_ms, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            id,
+            role,
+            content,
+            sql_blocks_json,
+            tool_calls_json,
+            action_cards_json,
+            model,
+            latency_ms,
+            created_at
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let _ = conn.execute(
+        "DELETE FROM ai_message WHERE id NOT IN (SELECT id FROM ai_message ORDER BY created_at DESC LIMIT 200)",
+        [],
+    );
+    Ok(AiMessageDto {
+        id,
+        role: role.to_string(),
+        content: content.to_string(),
+        sql_blocks_json: sql_blocks_json.to_string(),
+        tool_calls_json: tool_calls_json.to_string(),
+        action_cards_json: action_cards_json.to_string(),
+        model: model.to_string(),
+        latency_ms,
+        created_at,
+    })
+}
+
+pub fn clear_ai_messages(conn: &Connection) -> Result<(), String> {
+    conn.execute("DELETE FROM ai_message", [])
         .map_err(|e| e.to_string())?;
     Ok(())
 }

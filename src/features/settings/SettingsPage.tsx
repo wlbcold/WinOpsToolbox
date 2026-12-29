@@ -14,10 +14,12 @@ import {
   RefreshCw,
   RotateCcw,
   Shield,
+  Sparkles,
   Sun,
   Upload,
 } from 'lucide-react';
 import { EnvBadge, SectionHeader } from '@/components/Common';
+import { AiSettingsPanel } from '@/features/ai/AiSettingsPanel';
 import { api, isTauriEnv } from '@/lib/ipc';
 import { ACCENT_SWATCHES, THEME_PRESETS } from '@/lib/theme';
 import { downloadTextFile } from '@/lib/format';
@@ -47,10 +49,13 @@ export const SettingsPage: React.FC<{ appPaths: AppPathsInfo | null }> = ({ appP
     resetTheme,
     pushToast,
     confirm,
+    settingsTab,
+    setSettingsTab,
   } = useAppStore();
   const [importText, setImportText] = useState('');
   const [showImport, setShowImport] = useState(false);
-  const [tab, setTab] = useState<'theme' | 'editor' | 'system'>('theme');
+  const tab = settingsTab;
+  const setTab = setSettingsTab;
   const [minimizeToTray, setMinimizeToTray] = useState(true);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
@@ -224,6 +229,7 @@ export const SettingsPage: React.FC<{ appPaths: AppPathsInfo | null }> = ({ appP
           [
             ['theme', '外观与配色', Palette],
             ['editor', 'SQL 与终端', Database],
+            ['ai', 'AI 助手', Sparkles],
             ['system', '单机数据与权限', Shield],
           ] as const
         ).map(([id, label, Icon]) => {
@@ -604,6 +610,8 @@ export const SettingsPage: React.FC<{ appPaths: AppPathsInfo | null }> = ({ appP
           </div>
         </div>
       )}
+
+      {tab === 'ai' && <AiSettingsPanel />}
 
       {tab === 'system' && (
         <div className="grid grid-cols-1 gap-5 max-w-3xl">

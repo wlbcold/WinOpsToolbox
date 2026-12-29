@@ -18,6 +18,7 @@ import {
   Settings,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Terminal,
   Wrench,
@@ -26,6 +27,7 @@ import {
 import { api, isTauriEnv } from '@/lib/ipc';
 import { useAppStore } from '@/store/useAppStore';
 import { ThemeQuickPopover } from '@/components/ThemeQuickPopover';
+import { AiDrawer } from '@/features/ai/AiDrawer';
 import type { NavPage, UpdateCheckResult } from '@/lib/types';
 
 interface NavGroup {
@@ -83,9 +85,27 @@ export const AppShell: React.FC<AppShellProps> = ({
   isPortable,
   children,
 }) => {
-  const { activePage, setActivePage, setCommandPaletteOpen, activeTasks } = useAppStore();
+  const {
+    activePage,
+    setActivePage,
+    setCommandPaletteOpen,
+    activeTasks,
+    aiDrawerOpen,
+    setAiDrawerOpen,
+  } = useAppStore();
   const [collapsed, setCollapsed] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setAiDrawerOpen(!useAppStore.getState().aiDrawerOpen);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [setAiDrawerOpen]);
 
   useEffect(() => {
     if (!isTauriEnv()) return;
@@ -194,6 +214,19 @@ export const AppShell: React.FC<AppShellProps> = ({
             {isAdmin ? '管理员' : '标准权限'}
           </div>
           <ThemeQuickPopover />
+          <button
+            onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
+            className="flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] font-medium cursor-pointer transition hover:bg-[var(--hover-bg)]"
+            style={{
+              background: aiDrawerOpen ? 'var(--accent-soft)' : 'transparent',
+              color: aiDrawerOpen ? 'var(--accent)' : 'var(--text-secondary)',
+              border: `1px solid ${aiDrawerOpen ? 'var(--accent)' : 'transparent'}`,
+            }}
+            title="打开 / 收起 AI 运维与 SQL 助手 (Ctrl+J)"
+          >
+            <Sparkles size={13} />
+            <span className="hidden sm:inline">AI</span>
+          </button>
           {isTauriEnv() && (
             <div className="ml-1 flex items-center">
               <button
@@ -292,6 +325,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Workspace */}
         <main className="flex-1 min-w-0 min-h-0 overflow-hidden">{children}</main>
+        <AiDrawer />
       </div>
 
       {/* Status Bar */}
@@ -327,7 +361,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             <span style={{ color: 'var(--accent)' }}>后台任务 {activeTasks}</span>
           )}
           <span>离线可用 · 零云端依赖</span>
-          <span className="font-mono">v1.2.0</span>
+          <span className="font-mono">v1.3.0</span>
         </div>
       </footer>
     </div>

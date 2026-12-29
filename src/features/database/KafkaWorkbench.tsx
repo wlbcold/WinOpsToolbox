@@ -16,6 +16,7 @@ import {
   Rows2,
   Search,
   Send,
+  Sparkles,
   Trash2,
   Wand2,
   WrapText,
@@ -71,7 +72,7 @@ function formatTimeCompact(ms: number): string {
 }
 
 export const KafkaWorkbench: React.FC<KafkaWorkbenchProps> = ({ connection }) => {
-  const { pushToast, confirm } = useAppStore();
+  const { pushToast, confirm, openAiWithPrompt } = useAppStore();
   const [topics, setTopics] = useState<KafkaTopicInfo[]>([]);
   const [filter, setFilter] = useState('');
   const [activeTopic, setActiveTopic] = useState('');
@@ -708,6 +709,24 @@ export const KafkaWorkbench: React.FC<KafkaWorkbenchProps> = ({ connection }) =>
                                 title="复制当前格式内容"
                               >
                                 <Copy size={12} />
+                              </button>
+                              <button
+                                onClick={() => {
+                                  const hdrText = selectedMsg.headers.length
+                                    ? `\nHeaders: ${selectedMsg.headers.map(([k, v]) => `${k}=${v}`).join(', ')}`
+                                    : '';
+                                  const body = formattedPayload.slice(0, 4000);
+                                  const trunc = formattedPayload.length > 4000 ? '\n（已截取前 4000 字符）' : '';
+                                  openAiWithPrompt(
+                                    `请解读以下 Kafka 消息（Topic: \`${activeTopic}\`, Partition: ${selectedMsg.partition}, Offset: ${selectedMsg.offset}, Key: \`${selectedMsg.key || '-'}\`${hdrText}），说明核心字段业务含义、异常点或数据特征：\n\`\`\`json\n${body}\n\`\`\`${trunc}`,
+                                    true,
+                                  );
+                                }}
+                                className="btn-ghost flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] cursor-pointer whitespace-nowrap"
+                                style={{ color: 'var(--accent)' }}
+                                title="发送当前消息至 AI 解读字段与内容"
+                              >
+                                <Sparkles size={11} /> AI 解读消息
                               </button>
                               <button
                                 onClick={() => setFullscreenOpen(true)}

@@ -205,6 +205,7 @@ export const TableStructureView: React.FC<TableStructureViewProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (useAppStore.getState().activePage !== 'database') return;
       if (e.key === 'Escape') setPreviewSql(null);
     };
     window.addEventListener('keydown', onKey);

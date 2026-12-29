@@ -10,6 +10,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Sparkles,
   Terminal,
   Trash2,
   X,
@@ -42,7 +43,7 @@ interface MongoWorkbenchProps {
 }
 
 export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) => {
-  const { pushToast, confirm } = useAppStore();
+  const { pushToast, confirm, openAiWithPrompt } = useAppStore();
   const [dbs, setDbs] = useState<MongoDbInfo[]>([]);
   const [activeDb, setActiveDb] = useState(connection.databaseName || '');
   const [collections, setCollections] = useState<MongoCollectionInfo[]>([]);
@@ -373,6 +374,20 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
                 className="input-field flex-1 px-2.5 py-1 font-mono text-[11.5px]"
                 placeholder='{"status": "active"}'
               />
+              <button
+                onClick={() => {
+                  const sampleKeys = docs[0] ? Object.keys(docs[0]).slice(0, 24).join(', ') : '未知（尚未加载文档）';
+                  openAiWithPrompt(
+                    `请帮我为 MongoDB 集合 \`${activeDb || '<db>'}.${activeColl || '<collection>'}\` 编写严格合法的 JSON 查询 Filter（当前 Filter: \`${filterJson}\`）。\n参考示例文档字段：${sampleKeys}\n我的查询条件是：`,
+                    false,
+                  );
+                }}
+                className="btn-ghost flex items-center gap-1 px-2 py-1 text-[11px] cursor-pointer whitespace-nowrap shrink-0"
+                style={{ color: 'var(--accent)' }}
+                title="让 AI 根据自然语言编写 MongoDB JSON Filter"
+              >
+                <Sparkles size={11} /> AI 写 Filter
+              </button>
             </div>
             <div className="flex items-center gap-1.5 w-48">
               <span className="text-[11px] font-mono opacity-65 shrink-0">Sort</span>

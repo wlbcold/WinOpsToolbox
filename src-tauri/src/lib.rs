@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 
 use crate::core::{hidden_command, now_iso, resolve_app_paths, AppPathsInfo, AppState, SysMonitorState};
-use crate::modules::{backup, database, docker, kafka_client, mongo_client, mqtt_client, network, ops_win, redis_client, ssh, system, tunnel};
+use crate::modules::{ai, backup, database, docker, kafka_client, mongo_client, mqtt_client, network, ops_win, redis_client, ssh, system, tunnel};
 use crate::storage::{
     ApiEnvDto, ApiHistoryDto, ApiRequestDto, CommandFavorite, DbConnectionDto, HostsProfileDto,
     KnownHostRecord, OperationLogItem, SaveDbConnectionInput, SaveServerInput, ServerProfileDto,
@@ -1339,6 +1339,69 @@ fn sys_open_console(target: String) -> Result<(), String> {
     ops_win::launch_system_console(&target)
 }
 
+// AI Assistant commands
+#[tauri::command]
+fn ai_get_config(state: State<'_, AppState>) -> ai::AiConfig {
+    ai::load_config(&state)
+}
+
+#[tauri::command]
+fn ai_save_config(state: State<'_, AppState>, config: ai::AiConfigInput) -> Result<ai::AiConfig, String> {
+    ai::save_config(&state, config)
+}
+
+#[tauri::command]
+fn ai_clear_api_key() -> Result<(), String> {
+    ai::clear_api_key()
+}
+
+#[tauri::command]
+async fn ai_test_connection(config: ai::AiConfigInput) -> Result<String, String> {
+    ai::test_connection(config).await
+}
+
+#[tauri::command]
+async fn ai_list_models(config: ai::AiConfigInput) -> Result<Vec<String>, String> {
+    ai::list_models(config).await
+}
+
+#[tauri::command]
+async fn ai_chat(state: State<'_, AppState>, req: ai::AiChatRequest) -> Result<ai::AiChatResponse, String> {
+    let prompt_copy = req.prompt.clone();
+    if let Ok(conn) = state.db.lock() {
+        let _ = storage::save_ai_message(&conn, "user", &prompt_copy, "[]", "[]", "[]", "", 0);
+    }
+    let resp = ai::chat(&state, req).await?;
+    if let Ok(conn) = state.db.lock() {
+        let sql_json = serde_json::to_string(&resp.sql_blocks).unwrap_or_else(|_| "[]".to_string());
+        let tools_json = serde_json::to_string(&resp.tool_calls_used).unwrap_or_else(|_| "[]".to_string());
+        let cards_json = serde_json::to_string(&resp.action_cards).unwrap_or_else(|_| "[]".to_string());
+        let _ = storage::save_ai_message(
+            &conn,
+            "assistant",
+            &resp.reply,
+            &sql_json,
+            &tools_json,
+            &cards_json,
+            &resp.model,
+            resp.latency_ms as i64,
+        );
+    }
+    Ok(resp)
+}
+
+#[tauri::command]
+fn ai_list_messages(state: State<'_, AppState>, limit: Option<i64>) -> Result<Vec<storage::AiMessageDto>, String> {
+    let conn = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::list_ai_messages(&conn, limit.unwrap_or(60))
+}
+
+#[tauri::command]
+fn ai_clear_messages(state: State<'_, AppState>) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "DB 锁异常".to_string())?;
+    storage::clear_ai_messages(&conn)
+}
+
 // API Client SQLite commands
 #[tauri::command]
 fn api_list_envs(state: State<'_, AppState>) -> Result<Vec<ApiEnvDto>, String> {
@@ -1718,6 +1781,14 @@ pub fn run() {
             sys_flush_dns,
             sys_ip_summary,
             sys_open_console,
+            ai_get_config,
+            ai_save_config,
+            ai_clear_api_key,
+            ai_test_connection,
+            ai_list_models,
+            ai_chat,
+            ai_list_messages,
+            ai_clear_messages,
             api_list_envs,
             api_save_env,
             api_delete_env,

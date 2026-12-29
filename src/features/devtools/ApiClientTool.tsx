@@ -11,6 +11,7 @@ import {
   Plus,
   Send,
   ShieldAlert,
+  Sparkles,
   Trash2,
   Wand2,
   X,
@@ -62,7 +63,7 @@ function rowsFromTuples(tuples: [string, string][]): KvRow[] {
 }
 
 export const ApiClientTool: React.FC = () => {
-  const pushToast = useAppStore((s) => s.pushToast);
+  const { pushToast, openAiWithPrompt } = useAppStore();
   const [method, setMethod] = useState('GET');
   const [url, setUrl] = useState('https://httpbin.org/get');
   const [reqTab, setReqTab] = useState<'params' | 'headers' | 'auth' | 'body'>('params');
@@ -541,9 +542,24 @@ export const ApiClientTool: React.FC = () => {
                     </label>
                   </div>
                   {bodyType === 'raw' && (
-                    <button onClick={() => { try { setBody(JSON.stringify(JSON.parse(body), null, 2)); } catch { pushToast({ type: 'warning', title: 'JSON 格式无效' }); } }} className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer">
-                      <Wand2 size={11} /> 美化 JSON
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() =>
+                          openAiWithPrompt(
+                            `请为接口 \`${method} ${url}\` 生成一份符合实际业务的合法 JSON Mock 请求体（放在 \`\`\`json 代码块中）。当前请求体参考：\n\`\`\`json\n${body.slice(0, 1500)}\n\`\`\`\n补充说明或字段要求：`,
+                            false,
+                          )
+                        }
+                        className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer"
+                        style={{ color: 'var(--accent)' }}
+                        title="用 AI 生成 Mock JSON 请求体"
+                      >
+                        <Sparkles size={11} /> AI 造 Mock
+                      </button>
+                      <button onClick={() => { try { setBody(JSON.stringify(JSON.parse(body), null, 2)); } catch { pushToast({ type: 'warning', title: 'JSON 格式无效' }); } }} className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer">
+                        <Wand2 size={11} /> 美化 JSON
+                      </button>
+                    </div>
                   )}
                 </div>
                 {bodyType === 'raw' ? (
@@ -593,6 +609,21 @@ export const ApiClientTool: React.FC = () => {
             <div className="flex items-center gap-2 text-[11px] font-mono">
               {resp && (
                 <>
+                  <button
+                    onClick={() => {
+                      const rawContent = resp.error ? `请求错误: ${resp.error}` : resp.body.slice(0, 4000);
+                      const trunc = !resp.error && resp.body.length > 4000 ? '\n（已截取前 4000 字符）' : '';
+                      openAiWithPrompt(
+                        `请分析以下接口响应（\`${method} ${url}\` | 状态: ${resp.statusCode ?? 'ERR'} ${resp.statusText} | 耗时: ${resp.latencyMs} ms），说明数据结构/报错原因及排查建议：\n\`\`\`\n${rawContent}\n\`\`\`${trunc}`,
+                        true,
+                      );
+                    }}
+                    className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-sans cursor-pointer whitespace-nowrap"
+                    style={{ color: 'var(--accent)' }}
+                    title="让 AI 分析当前响应体或报错原因"
+                  >
+                    <Sparkles size={11} /> AI 分析响应
+                  </button>
                   {resp.body && (
                     <div className="hidden sm:flex items-center gap-1 mr-1">
                       <Code2 size={12} className="opacity-60" />

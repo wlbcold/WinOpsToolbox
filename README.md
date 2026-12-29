@@ -10,8 +10,8 @@
 
 前往本仓库 **[Releases](https://github.com/wlbcold/WinOpsToolbox/releases)** 页面下载最新版本：
 
-- **安装版（推荐）**：`WinOps Toolbox_1.2.0_x64-setup.exe`（NSIS 安装器，支持简体中文 / English，仅当前用户安装）
-- **免安装单文件版**：`WinOpsToolbox-v1.2.0-portable-x64.exe`（双击即用）
+- **安装版（推荐）**：`WinOps Toolbox_1.3.0_x64-setup.exe`（NSIS 安装器，支持简体中文 / English，仅当前用户安装）
+- **免安装单文件版**：`WinOpsToolbox-v1.3.0-portable-x64.exe`（双击即用）
 
 > **便携模式**：在 `.exe` 同级目录创建一个名为 `.portable` 的空文件，应用数据（SQLite、日志、备份）会自动保存到同级 `./data/` 目录；默认保存在 `%APPDATA%\WinOpsToolbox\`。
 >
@@ -76,7 +76,19 @@
 - **文本 / JSON Diff 对比**、**Cron 表达式解析**（5/6 位）、**YAML ↔ JSON ↔ TOML ↔ Properties 互转**、**Hash / HMAC（MD5/SHA-1/256/384/512）与强密码生成**、**IPv4 / CIDR 子网计算**、**离线二维码生成**。
 - **SQL `IN` / 列表批量转换器**（去重/去空/Excel 列一键转 SQL `IN`）、**Unicode / HTML 实体 / JSON 字符串转义**、**Linux `chmod` 权限计算器**（v1.2.0 新增）。
 
-### 6. 个性化主题、托盘与数据迁移
+### 6. AI 运维与 SQL 助手（v1.3.0 新增，可选）
+- **统一 OpenAI 兼容协议**：内置本地离线预设（**Ollama**、**LM Studio**）与云端预设（**DeepSeek**、**通义千问**、**智谱 GLM**、**硅基流动**、**小米 MiMo**、**OpenAI**、自定义端点）；支持从 `/v1/models` 一键拉取可用模型列表。默认关闭，API Key 加密存入 Windows 凭据管理器。
+- **全局右侧停靠抽屉（`Ctrl+J`）**：与工作区并排可拖拽调宽，自动持久化对话记录至本地 SQLite，并按当前模块隔离上下文（仅在数据库页附带表结构、仅在 SSH 页附带主机信息）。
+- **数据库 AI SQL 助手**：自动按相关性提取当前库表结构与字段注释生成方言 SQL，支持 **SQL 执行报错一键修复**、一键「插入编辑器 / 新查询打开 / 风控确认后运行」（保持左侧树表高亮，写操作完成后自动刷新当前表数据）。
+- **全模块 AI 场景集成**：
+  - **SSH / SFTP**：Shell 命令卡片支持「复制 / 填入终端（不自动回车）/ 广播框（不自动发送）/ 存快捷」；终端右键「AI 解释选中输出」与工具栏「AI 命令」；SFTP 在线编辑支持「AI 检查配置」。
+  - **Docker**：容器日志弹窗支持「AI 分析报错」。
+  - **开发工具箱与运维套件**：正则生成、Cron 生成、Diff 变更风险总结、API 造 Mock 与响应分析、启动项/计划任务「AI 识别」、本地日志 Tail「AI 分析报错」。
+  - **中间件工作台**：MongoDB「AI 写 Filter」、Kafka「AI 解读消息」、Redis 大 Key「AI 分析」。
+- **本机只读工具调用（Tool Calling）**：可直接提问查 CPU/内存/磁盘、找进程、查端口、查 Windows 服务；返回结构化卡片（含定位 PID、结束进程/释放端口/启停服务按钮）。**所有写操作/杀进程/执行 SQL/终端回车均须人工确认，绝不静默执行。**
+- **多模块状态保活**：切换数据库 / SSH / 运维套件 / 工具箱 / 网络诊断时保持展开树、标签页、筛选条件、滚动位置、未保存编辑与终端会话不丢失。
+
+### 7. 个性化主题、托盘与数据迁移
 - 内置多套深浅色预设，支持自定义主题色、背景/面板/文字/边框颜色、圆角、界面密度、编辑器与终端字号。
 - `Ctrl+K` 全局命令面板，一键跳转页面与工具；**全模块可拖拽调整侧栏宽度**。
 - **系统托盘驻留开关**、**GitHub Releases 新版本检测**、**`.winops` 加密配置导出/导入**（PBKDF2-HMAC-SHA256 + AES-256-CBC + HMAC-SHA256，可选包含凭据管理器密码）。
@@ -114,7 +126,7 @@ npm run tauri:build
 
 打包完成后产物位于：
 - `src-tauri/target/release/winops-toolbox.exe`
-- `src-tauri/target/release/bundle/nsis/WinOps Toolbox_1.2.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/nsis/WinOps Toolbox_1.3.0_x64-setup.exe`
 
 ---
 
@@ -123,8 +135,8 @@ npm run tauri:build
 仓库已内置 [`.github/workflows/release.yml`](.github/workflows/release.yml)，推送 `v*` 标签后会自动在 `windows-latest` 上完成测试、打包并发布到 GitHub Releases（附带安装版与便携版两个 `.exe`）：
 
 ```bash
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 ---
@@ -143,18 +155,20 @@ git push origin v1.0.1
 │   ├── app/                  # 应用外壳与侧栏导航
 │   ├── components/           # 通用组件、主题浮层、命令面板
 │   ├── features/
+│   │   ├── ai/               # AI 运维助手抽屉、预设与设置面板
 │   │   ├── dashboard/        # 工作台首页
 │   │   ├── database/         # SQL / Redis / MQTT / MongoDB / Kafka 工作台与 SQL 补全
-│   │   ├── devtools/         # 9 项开发工具箱（含 cURL 解析与 API 请求）
+│   │   ├── devtools/         # 18 项离线开发工具箱（含 cURL 解析与 API 请求）
 │   │   ├── docker/           # Docker 管理
 │   │   ├── network/          # 网络诊断
+│   │   ├── ops/              # Windows 运维套件（Hosts / 环境变量 / 代理 / 日志等）
 │   │   ├── server/           # SSH 终端与 SFTP 浏览器
 │   │   ├── settings/         # 外观配色与设置
 │   │   └── system/           # 监控 / 进程 / 服务 / 端口
 │   ├── lib/                  # 类型定义、IPC 封装、主题与格式化工具
 │   └── store/                # Zustand 状态管理
 ├── src-tauri/
-│   ├── src/modules/          # Rust 后端模块（system / database / mssql / mongo / redis / kafka / mqtt / ssh / docker / network）
+│   ├── src/modules/          # Rust 后端模块（ai / system / database / mssql / mongo / redis / kafka / mqtt / ssh / docker / network / ops_win 等）
 │   ├── Cargo.toml
 │   └── tauri.conf.json
 ├── .github/workflows/        # 自动构建与发布 Release 工作流

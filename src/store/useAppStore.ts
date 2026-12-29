@@ -6,7 +6,7 @@ import {
   deriveColorsForMode,
 } from '@/lib/theme';
 import { api, isTauriEnv } from '@/lib/ipc';
-import type { NavPage, ThemeColors, ThemeConfig, ThemeMode } from '@/lib/types';
+import type { AiDbContext, AiSshContext, NavPage, ThemeColors, ThemeConfig, ThemeMode } from '@/lib/types';
 
 export interface ToastItem {
   id: string;
@@ -77,6 +77,43 @@ interface AppState {
 
   commandPaletteOpen: boolean;
   setCommandPaletteOpen: (open: boolean) => void;
+
+  settingsTab: 'theme' | 'editor' | 'ai' | 'system';
+  setSettingsTab: (tab: 'theme' | 'editor' | 'ai' | 'system') => void;
+  openAiSettings: () => void;
+
+  aiDrawerOpen: boolean;
+  setAiDrawerOpen: (open: boolean) => void;
+  aiPendingPrompt: { prompt: string; autoSend?: boolean; seq: number } | null;
+  openAiWithPrompt: (prompt: string, autoSend?: boolean) => void;
+  clearAiPendingPrompt: () => void;
+  aiDbContext: AiDbContext | null;
+  setAiDbContext: (ctx: AiDbContext | null) => void;
+  aiSqlBridge: {
+    insertSql?: (sql: string) => void;
+    newQuerySql?: (sql: string) => void;
+    runSql?: (sql: string) => Promise<void>;
+  };
+  setAiSqlBridge: (bridge: {
+    insertSql?: (sql: string) => void;
+    newQuerySql?: (sql: string) => void;
+    runSql?: (sql: string) => Promise<void>;
+  }) => void;
+  aiSshContext: AiSshContext | null;
+  setAiSshContext: (ctx: AiSshContext | null) => void;
+  aiSshBridge: {
+    sendToTerminal?: (cmd: string) => void;
+    fillBroadcast?: (cmd: string) => void;
+    saveQuickCmd?: (cmd: string) => Promise<void>;
+  };
+  setAiSshBridge: (bridge: {
+    sendToTerminal?: (cmd: string) => void;
+    fillBroadcast?: (cmd: string) => void;
+    saveQuickCmd?: (cmd: string) => Promise<void>;
+  }) => void;
+
+  tableDataRefreshSeq: number;
+  bumpTableDataRefresh: () => void;
 
   toasts: ToastItem[];
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
@@ -226,6 +263,31 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   commandPaletteOpen: false,
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+
+  settingsTab: 'theme',
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
+  openAiSettings: () => set({ activePage: 'settings', settingsTab: 'ai', aiDrawerOpen: false }),
+
+  aiDrawerOpen: false,
+  setAiDrawerOpen: (aiDrawerOpen) => set({ aiDrawerOpen }),
+  aiPendingPrompt: null,
+  openAiWithPrompt: (prompt, autoSend = false) =>
+    set({
+      aiDrawerOpen: true,
+      aiPendingPrompt: { prompt, autoSend, seq: Date.now() },
+    }),
+  clearAiPendingPrompt: () => set({ aiPendingPrompt: null }),
+  aiDbContext: null,
+  setAiDbContext: (aiDbContext) => set({ aiDbContext }),
+  aiSqlBridge: {},
+  setAiSqlBridge: (aiSqlBridge) => set({ aiSqlBridge }),
+  aiSshContext: null,
+  setAiSshContext: (aiSshContext) => set({ aiSshContext }),
+  aiSshBridge: {},
+  setAiSshBridge: (aiSshBridge) => set({ aiSshBridge }),
+
+  tableDataRefreshSeq: 0,
+  bumpTableDataRefresh: () => set((s) => ({ tableDataRefreshSeq: s.tableDataRefreshSeq + 1 })),
 
   toasts: [],
   pushToast: (toast) => {

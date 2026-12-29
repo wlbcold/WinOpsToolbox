@@ -18,7 +18,9 @@ import {
 } from '@/features/system/SystemPages';
 import { api, isTauriEnv } from '@/lib/ipc';
 import { useAppStore } from '@/store/useAppStore';
-import type { AppPathsInfo, SystemSnapshot } from '@/lib/types';
+import type { AppPathsInfo, NavPage, SystemSnapshot } from '@/lib/types';
+
+const KEEP_ALIVE_PAGES: NavPage[] = ['database', 'server', 'ops-tools', 'devtools', 'network'];
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -56,7 +58,17 @@ class ErrorBoundary extends React.Component<
 
 export function App() {
   const { activePage, initTheme } = useAppStore();
+  const [visitedPages, setVisitedPages] = useState<Set<NavPage>>(() => new Set([activePage]));
   const [appPaths, setAppPaths] = useState<AppPathsInfo | null>(null);
+
+  useEffect(() => {
+    setVisitedPages((prev) => {
+      if (prev.has(activePage)) return prev;
+      const next = new Set(prev);
+      next.add(activePage);
+      return next;
+    });
+  }, [activePage]);
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null);
   const [cpuHistory, setCpuHistory] = useState<number[]>([]);
   const [memHistory, setMemHistory] = useState<number[]>([]);
@@ -93,7 +105,7 @@ export function App() {
     return () => clearInterval(timer);
   }, [pollSnapshot]);
 
-  const renderPage = () => {
+  const renderEphemeralPage = () => {
     switch (activePage) {
       case 'dashboard':
         return (
@@ -123,20 +135,12 @@ export function App() {
         return <ServicesPage />;
       case 'system-ports':
         return <PortsPage />;
-      case 'database':
-        return <DatabasePage />;
-      case 'server':
-        return <ServerPage />;
       case 'docker':
         return <DockerPage />;
-      case 'network':
-        return <NetworkPage />;
-      case 'ops-tools':
-        return <OpsToolsPage />;
-      case 'devtools':
-        return <DevToolsPage />;
       case 'settings':
         return <SettingsPage appPaths={appPaths} />;
+      default:
+        return null;
     }
   };
 
@@ -147,7 +151,35 @@ export function App() {
       isAdmin={appPaths?.isAdmin ?? false}
       isPortable={appPaths?.isPortable ?? false}
     >
-      <ErrorBoundary key={activePage}>{renderPage()}</ErrorBoundary>
+      {/* Keep-alive stateful workspace pages so DB selections, tabs, scroll, SSH sessions & drafts persist across module switches */}
+      {visitedPages.has('database') && (
+        <div className={activePage === 'database' ? 'h-full w-full' : 'hidden'}>
+          <ErrorBoundary key="database"><DatabasePage /></ErrorBoundary>
+        </div>
+      )}
+      {visitedPages.has('server') && (
+        <div className={activePage === 'server' ? 'h-full w-full' : 'hidden'}>
+          <ErrorBoundary key="server"><ServerPage /></ErrorBoundary>
+        </div>
+      )}
+      {visitedPages.has('ops-tools') && (
+        <div className={activePage === 'ops-tools' ? 'h-full w-full' : 'hidden'}>
+          <ErrorBoundary key="ops-tools"><OpsToolsPage /></ErrorBoundary>
+        </div>
+      )}
+      {visitedPages.has('devtools') && (
+        <div className={activePage === 'devtools' ? 'h-full w-full' : 'hidden'}>
+          <ErrorBoundary key="devtools"><DevToolsPage /></ErrorBoundary>
+        </div>
+      )}
+      {visitedPages.has('network') && (
+        <div className={activePage === 'network' ? 'h-full w-full' : 'hidden'}>
+          <ErrorBoundary key="network"><NetworkPage /></ErrorBoundary>
+        </div>
+      )}
+      {!KEEP_ALIVE_PAGES.includes(activePage) && (
+        <ErrorBoundary key={activePage}>{renderEphemeralPage()}</ErrorBoundary>
+      )}
       <CommandPalette />
       <ConfirmModal />
       <ToastContainer />

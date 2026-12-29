@@ -77,6 +77,7 @@ interface ResizeHandleProps {
   title?: string;
   className?: string;
   showLine?: boolean;
+  zClass?: string;
 }
 
 export const ResizeHandle: React.FC<ResizeHandleProps> = ({
@@ -85,11 +86,12 @@ export const ResizeHandle: React.FC<ResizeHandleProps> = ({
   title = '左右拖拽调整宽度（双击恢复默认）',
   className = '',
   showLine = true,
+  zClass = 'z-10',
 }) => (
   <div
     onMouseDown={onMouseDown}
     onDoubleClick={onDoubleClick}
-    className={`group relative w-[5px] -mx-[2px] z-10 shrink-0 cursor-col-resize flex items-center justify-center ${className}`}
+    className={`group relative w-[5px] -mx-[2px] ${zClass} shrink-0 cursor-col-resize flex items-center justify-center ${className}`}
     title={title}
   >
     <div

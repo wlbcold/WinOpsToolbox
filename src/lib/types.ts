@@ -661,3 +661,94 @@ export interface WinProxyConfig {
   server: string;
   overrideList: string;
 }
+
+export interface AiConfig {
+  enabled: boolean;
+  providerPreset: string;
+  baseUrl: string;
+  model: string;
+  temperature: number;
+  sendSchema: boolean;
+  sendSampleRows: boolean;
+  timeoutSecs: number;
+  hasApiKey: boolean;
+}
+
+export interface AiDbColumnSummary {
+  name: string;
+  dataType: string;
+  comment?: string;
+  isPrimaryKey?: boolean;
+}
+
+export interface AiDbTableSummary {
+  name: string;
+  comment?: string;
+  columns: AiDbColumnSummary[];
+}
+
+export interface AiDbContext {
+  connectionId: string;
+  connectionName: string;
+  dbType: string;
+  databaseName: string;
+  tableName: string;
+  currentSql: string;
+  schemaTables: AiDbTableSummary[];
+  includeSchema: boolean;
+}
+
+export interface AiSshContext {
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+}
+
+export type AiActionCard =
+  | {
+      kind: 'process';
+      pid: number;
+      name: string;
+      cpu: number;
+      memMb: number;
+      exePath: string;
+    }
+  | {
+      kind: 'port';
+      protocol: string;
+      localAddress: string;
+      localPort: number;
+      state: string;
+      pid: number;
+      processName: string;
+    }
+  | {
+      kind: 'service';
+      name: string;
+      displayName: string;
+      status: string;
+      startType: string;
+    };
+
+export interface AiChatResponse {
+  reply: string;
+  sqlBlocks: string[];
+  toolCallsUsed: string[];
+  actionCards: AiActionCard[];
+  latencyMs: number;
+  model: string;
+  note: string;
+}
+
+export interface AiMessageRecord {
+  id: string;
+  role: 'user' | 'assistant' | string;
+  content: string;
+  sqlBlocksJson: string;
+  toolCallsJson: string;
+  actionCardsJson: string;
+  model: string;
+  latencyMs: number;
+  createdAt: string;
+}

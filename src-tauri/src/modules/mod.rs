@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod backup;
 pub mod database;
 pub mod docker;

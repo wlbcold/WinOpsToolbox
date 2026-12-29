@@ -89,7 +89,7 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
   isView = false,
   onOpenStructure,
 }) => {
-  const { pushToast, confirm } = useAppStore();
+  const { pushToast, confirm, tableDataRefreshSeq } = useAppStore();
   const [data, setData] = useState<TableDataResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -173,6 +173,7 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
       setExportOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
+      if (useAppStore.getState().activePage !== 'database') return;
       if (e.key === 'Escape') {
         setCtxMenu(null);
         setExportOpen(false);
@@ -224,11 +225,25 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connection.id, databaseName, tableName, page, pageSize, orderBy, orderDir, appliedWhere]);
 
+  // Refresh grid automatically after AI-confirmed write SQL completes
+  useEffect(() => {
+    if (tableDataRefreshSeq > 0 && editStats.total === 0 && !editingCell && !modalEditor) {
+      void loadData();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tableDataRefreshSeq]);
+
   // Auto-refresh timer (automatically pauses while user has unsaved edits or active editor modal)
   useEffect(() => {
     if (autoRefreshSec <= 0 || !isTauriEnv()) return;
     const timer = window.setInterval(() => {
-      if (editStats.total === 0 && !editingCell && !modalEditor && !loading) {
+      if (
+        useAppStore.getState().activePage === 'database' &&
+        editStats.total === 0 &&
+        !editingCell &&
+        !modalEditor &&
+        !loading
+      ) {
         void loadData();
       }
     }, autoRefreshSec * 1000);
@@ -395,9 +410,10 @@ export const TableDataView: React.FC<TableDataViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connection, databaseName, tableName, hasPk, editedCells, deletedRows, newRows, data]);
 
-  // Ctrl+S shortcut to save changes
+  // Ctrl+S shortcut to save changes (scoped to database page)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (useAppStore.getState().activePage !== 'database') return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && editStats.total > 0) {
         e.preventDefault();
         void handleCommitChanges();

@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { EnvBadge } from '@/components/Common';
+import { useAppStore } from '@/store/useAppStore';
 import type {
   DatabaseInfo,
   DatabaseObjects,
@@ -141,6 +142,15 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({
   const [showSystemDbs, setShowSystemDbs] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<TreeContextMenu | null>(null);
   const treeScrollRef = useRef<HTMLDivElement>(null);
+  const lastTreeScrollRef = useRef(0);
+  const activePage = useAppStore((s) => s.activePage);
+
+  // Restore exact tree scroll position when returning from another module (keep-alive)
+  useEffect(() => {
+    if (activePage === 'database' && treeScrollRef.current) {
+      treeScrollRef.current.scrollTop = lastTreeScrollRef.current;
+    }
+  }, [activePage]);
 
   useEffect(() => {
     const close = () => setCtxMenu(null);
@@ -260,7 +270,13 @@ export const ObjectTree: React.FC<ObjectTreeProps> = ({
       </div>
 
       {/* Tree Content */}
-      <div ref={treeScrollRef} className="flex-1 overflow-y-auto px-1.5 py-1.5 select-none">
+      <div
+        ref={treeScrollRef}
+        onScroll={(e) => {
+          lastTreeScrollRef.current = e.currentTarget.scrollTop;
+        }}
+        className="flex-1 overflow-y-auto px-1.5 py-1.5 select-none"
+      >
         {connections.length === 0 ? (
           <div className="px-3 py-10 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}>
             {isTauri ? (

@@ -10,8 +10,8 @@
 
 前往本仓库 **[Releases](https://github.com/wlbcold/WinOpsToolbox/releases)** 页面下载最新版本：
 
-- **安装版（推荐）**：`WinOps Toolbox_1.3.0_x64-setup.exe`（NSIS 安装器，支持简体中文 / English，仅当前用户安装）
-- **免安装单文件版**：`WinOpsToolbox-v1.3.0-portable-x64.exe`（双击即用）
+- **安装版（推荐）**：`WinOps Toolbox_1.3.1_x64-setup.exe`（NSIS 安装器，支持简体中文 / English，仅当前用户安装）
+- **免安装单文件版**：`WinOpsToolbox-v1.3.1-portable-x64.exe`（双击即用）
 
 > **便携模式**：在 `.exe` 同级目录创建一个名为 `.portable` 的空文件，应用数据（SQLite、日志、备份）会自动保存到同级 `./data/` 目录；默认保存在 `%APPDATA%\WinOpsToolbox\`。
 >
@@ -27,12 +27,12 @@
 - **Windows 服务管理**：中文化状态/启动类型、按名称与状态筛选、排序、启动/停止/重启（自动处理 Windows CP936/GBK 编码输出，避免中文乱码）。
 - **端口占用**：TCP / UDP 监听与连接列表，支持协议与状态筛选、排序、关联 PID 跳转及**一键释放端口（结束占用进程）**。
 - **运维套件（v1.1.0 / v1.2.0）**：
-  - **Hosts 多方案切换**：支持多组配置管理、一键写入并自动备份（`hosts-*.bak`）、历史回滚及自动刷新 DNS。
-  - **环境变量与 PATH 编辑器**：用户/系统变量增删改，逐行编辑 `PATH`（去重、失效路径红色高亮、顺序调整）。
+  - **Hosts 多方案切换**：支持多组配置管理、预览与 **Diff 差异对比**、内联新建方案、确认应用并自动备份（`hosts-*.bak`）、历史回滚及自动刷新 DNS（支持 `Ctrl+S`）。
+  - **环境变量与 PATH 编辑器**：用户/系统变量增删改、搜索清空、选中高亮，逐行编辑 `PATH`（去重、有效/失效计数、失效路径红色高亮、顺序调整）。
   - **系统代理与快捷台（v1.2.0 新增）**：WinINET 系统代理开关与配置、一键刷新 DNS 缓存、读取本机 IP/网关/DNS、白名单启动常用 Windows 管理控制台（`services.msc` / `taskschd.msc` / `ncpa.cpl` / `regedit` 等）。
-  - **启动项与计划任务**：查看/移除 `HKCU`/`HKLM` Run 及启动目录项，浏览非微软计划任务。
-  - **轻量磁盘空间分析**：递归扫描目录/盘符占用分布（Top 120 项）。
-  - **本地日志 Live Tail**：按字节偏移增量追踪大日志文件。
+  - **启动项与计划任务**：查看/搜索/移除 `HKCU`/`HKLM` Run 及启动目录项，浏览/搜索非微软计划任务并支持 AI 识别。
+  - **轻量磁盘空间分析（v1.3.1 交互升级）**：支持 **后退 / 前进 / 上一级（`Alt+←`/`→`/`↑`）、可点击面包屑、`.. 返回上一级`、盘符快捷切换、按名称/大小/文件数排序、当前层过滤、扫描结果缓存秒开与移入回收站**；工作台与系统监控磁盘卷卡片可一键直达分析。
+  - **本地日志 Live Tail**：按字节偏移增量追踪大日志文件，支持自动滚底开关、复制可见、清空与 AI 报错分析。
   - **操作审计日志（v1.2.0 新增）**：完整可搜索、按模块筛选并支持导出 JSON 的本地操作历史。
 
 ### 2. 多数据库与中间件工作台（Navicat 风格）
@@ -80,6 +80,7 @@
 - **统一 OpenAI 兼容协议**：内置本地离线预设（**Ollama**、**LM Studio**）与云端预设（**DeepSeek**、**通义千问**、**智谱 GLM**、**硅基流动**、**小米 MiMo**、**OpenAI**、自定义端点）；支持从 `/v1/models` 一键拉取可用模型列表。默认关闭，API Key 加密存入 Windows 凭据管理器。
 - **全局右侧停靠抽屉（`Ctrl+J`）**：与工作区并排可拖拽调宽，自动持久化对话记录至本地 SQLite，并按当前模块隔离上下文（仅在数据库页附带表结构、仅在 SSH 页附带主机信息）。
 - **数据库 AI SQL 助手**：自动按相关性提取当前库表结构与字段注释生成方言 SQL，支持 **SQL 执行报错一键修复**、一键「插入编辑器 / 新查询打开 / 风控确认后运行」（保持左侧树表高亮，写操作完成后自动刷新当前表数据）。
+- **AI ↔ 工具箱一键回填（v1.3.1 新增）**：支持将 AI 返回的代码块一键填回 **API Body**、**MongoDB Filter**、**正则表达式测试框** 与 **Cron 表达式输入框**。
 - **全模块 AI 场景集成**：
   - **SSH / SFTP**：Shell 命令卡片支持「复制 / 填入终端（不自动回车）/ 广播框（不自动发送）/ 存快捷」；终端右键「AI 解释选中输出」与工具栏「AI 命令」；SFTP 在线编辑支持「AI 检查配置」。
   - **Docker**：容器日志弹窗支持「AI 分析报错」。
@@ -126,7 +127,7 @@ npm run tauri:build
 
 打包完成后产物位于：
 - `src-tauri/target/release/winops-toolbox.exe`
-- `src-tauri/target/release/bundle/nsis/WinOps Toolbox_1.3.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/nsis/WinOps Toolbox_1.3.1_x64-setup.exe`
 
 ---
 
@@ -135,8 +136,8 @@ npm run tauri:build
 仓库已内置 [`.github/workflows/release.yml`](.github/workflows/release.yml)，推送 `v*` 标签后会自动在 `windows-latest` 上完成测试、打包并发布到 GitHub Releases（附带安装版与便携版两个 `.exe`）：
 
 ```bash
-git tag v1.3.0
-git push origin v1.3.0
+git tag v1.3.1
+git push origin v1.3.1
 ```
 
 ---

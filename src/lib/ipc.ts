@@ -454,6 +454,7 @@ export const api = {
   startupRemoveItem: (location: string, name: string) => call<void>('startup_remove_item', { location, name }),
   tasksList: () => call<ScheduledTaskItem[]>('tasks_list'),
   diskScanUsage: (root: string) => call<DiskUsageNode[]>('disk_scan_usage', { root }),
+  diskMoveToTrash: (path: string) => call<void>('disk_move_to_trash', { path }),
   logReadTail: (filePath: string, fromOffset: number | null, maxBytes = 128 * 1024) =>
     call<LogTailChunk>('log_read_tail', { filePath, fromOffset, maxBytes }),
   sysGetProxy: () => call<WinProxyConfig>('sys_get_proxy'),

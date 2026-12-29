@@ -1,6 +1,6 @@
 [package]
 name = "winops-toolbox"
-version = "1.3.0"
+version = "1.3.1"
 description = "Windows 单机本地综合运维与数据库工具箱"
 authors = ["WinOps"]
 edition = "2021"

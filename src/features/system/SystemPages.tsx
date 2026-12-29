@@ -29,6 +29,7 @@ export const SystemMonitorPage: React.FC<{
   txHistory: number[];
   onRefresh: () => void;
 }> = ({ snapshot, cpuHistory, memHistory, rxHistory, txHistory, onRefresh }) => {
+  const openOpsTab = useAppStore((s) => s.openOpsTab);
   if (!snapshot) {
     return (
       <div className="h-full p-6">
@@ -133,12 +134,14 @@ export const SystemMonitorPage: React.FC<{
           {snapshot.disks.map((d) => (
             <div
               key={d.mountPoint + d.name}
-              className="rounded-[var(--radius-sm)] p-3"
+              onClick={() => openOpsTab('disk', d.mountPoint)}
+              className="rounded-[var(--radius-sm)] p-3 cursor-pointer transition hover:border-[var(--accent)]"
               style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}
+              title={`点击分析 ${d.mountPoint} 磁盘空间占用`}
             >
               <div className="flex items-center justify-between mb-1.5">
                 <span className="font-mono text-[13px] font-semibold">{d.mountPoint}</span>
-                <span className="text-[11px] opacity-60">{d.fileSystem}</span>
+                <span className="text-[11px] opacity-60">{d.fileSystem} · 分析 →</span>
               </div>
               <div className="h-2 rounded-full overflow-hidden mb-1.5" style={{ background: 'var(--bg-elevated)' }}>
                 <div
@@ -198,6 +201,7 @@ export const ProcessesPage: React.FC = () => {
   const [query, setQuery] = useState('');
   const [sortState, setSortState] = useState<{ key: 'mem' | 'cpu' | 'pid' | 'name'; asc: boolean }>({ key: 'mem', asc: false });
   const [loading, setLoading] = useState(false);
+  const [autoRefreshSec, setAutoRefreshSec] = useState(0);
 
   const load = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -214,6 +218,14 @@ export const ProcessesPage: React.FC = () => {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!autoRefreshSec || !isTauriEnv()) return;
+    const t = setInterval(() => {
+      if (useAppStore.getState().activePage === 'system-processes') void load();
+    }, autoRefreshSec * 1000);
+    return () => clearInterval(t);
+  }, [autoRefreshSec, load]);
 
   useEffect(() => {
     if (focusPid !== null) {
@@ -278,6 +290,7 @@ export const ProcessesPage: React.FC = () => {
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }}
                 placeholder="筛选进程名 / PID / 路径"
                 className="input-field w-48 pl-8 pr-7 py-1.5 text-[12px]"
               />
@@ -303,6 +316,16 @@ export const ProcessesPage: React.FC = () => {
               <option value="cpu">按 CPU 排序</option>
               <option value="pid">按 PID 排序</option>
               <option value="name">按名称排序</option>
+            </select>
+            <select
+              value={autoRefreshSec}
+              onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
+              className="input-field px-2 py-1.5 text-[12px]"
+              title="自动刷新频率"
+            >
+              <option value={0}>手动刷新</option>
+              <option value={3}>每 3s</option>
+              <option value={5}>每 5s</option>
             </select>
             <button onClick={() => void load()} className="btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-[12px] whitespace-nowrap cursor-pointer">
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> 刷新
@@ -359,6 +382,13 @@ export const ProcessesPage: React.FC = () => {
                     </td>
                   </tr>
                 ))}
+                {!loading && filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                      未匹配到符合条件的进程
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -395,6 +425,7 @@ export const ServicesPage: React.FC = () => {
   const [stateFilter, setStateFilter] = useState<'all' | 'Running' | 'Stopped'>('all');
   const [sortState, setSortState] = useState<{ key: 'name' | 'displayName' | 'status' | 'startType'; asc: boolean }>({ key: 'name', asc: true });
   const [loading, setLoading] = useState(false);
+  const [autoRefreshSec, setAutoRefreshSec] = useState(0);
 
   const load = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -411,6 +442,14 @@ export const ServicesPage: React.FC = () => {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!autoRefreshSec || !isTauriEnv()) return;
+    const t = setInterval(() => {
+      if (useAppStore.getState().activePage === 'system-services') void load();
+    }, autoRefreshSec * 1000);
+    return () => clearInterval(t);
+  }, [autoRefreshSec, load]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -460,6 +499,7 @@ export const ServicesPage: React.FC = () => {
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }}
                 placeholder="筛选服务名 / 显示名"
                 className="input-field w-48 pl-8 pr-7 py-1.5 text-[12px]"
               />
@@ -481,6 +521,26 @@ export const ServicesPage: React.FC = () => {
               <option value="all">全部状态</option>
               <option value="Running">运行中</option>
               <option value="Stopped">已停止</option>
+            </select>
+            <select
+              value={autoRefreshSec}
+              onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
+              className="input-field px-2 py-1.5 text-[12px]"
+              title="自动刷新频率"
+            >
+              <option value={0}>手动刷新</option>
+              <option value={3}>每 3s</option>
+              <option value={5}>每 5s</option>
+            </select>
+            <select
+              value={autoRefreshSec}
+              onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
+              className="input-field px-2 py-1.5 text-[12px]"
+              title="自动刷新频率"
+            >
+              <option value={0}>手动刷新</option>
+              <option value={3}>每 3s</option>
+              <option value={5}>每 5s</option>
             </select>
             <button onClick={() => void load()} className="btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-[12px] whitespace-nowrap cursor-pointer">
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> 刷新
@@ -565,6 +625,13 @@ export const ServicesPage: React.FC = () => {
                     </tr>
                   );
                 })}
+                {!loading && filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                      未匹配到符合条件的 Windows 服务
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -582,6 +649,7 @@ export const PortsPage: React.FC = () => {
   const [connStateFilter, setConnStateFilter] = useState<'ALL' | 'LISTEN' | 'ESTABLISHED'>('ALL');
   const [sortState, setSortState] = useState<{ key: 'protocol' | 'localPort' | 'state' | 'pid' | 'processName'; asc: boolean }>({ key: 'localPort', asc: true });
   const [loading, setLoading] = useState(false);
+  const [autoRefreshSec, setAutoRefreshSec] = useState(0);
 
   const load = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -598,6 +666,14 @@ export const PortsPage: React.FC = () => {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!autoRefreshSec || !isTauriEnv()) return;
+    const t = setInterval(() => {
+      if (useAppStore.getState().activePage === 'system-ports') void load();
+    }, autoRefreshSec * 1000);
+    return () => clearInterval(t);
+  }, [autoRefreshSec, load]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -655,6 +731,7 @@ export const PortsPage: React.FC = () => {
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }}
                 placeholder="筛选端口 / 进程 / PID"
                 className="input-field w-48 pl-8 pr-7 py-1.5 text-[12px]"
               />
@@ -685,6 +762,26 @@ export const PortsPage: React.FC = () => {
               <option value="ALL">全部状态</option>
               <option value="LISTEN">监听中 (LISTEN)</option>
               <option value="ESTABLISHED">已连接</option>
+            </select>
+            <select
+              value={autoRefreshSec}
+              onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
+              className="input-field px-2 py-1.5 text-[12px]"
+              title="自动刷新频率"
+            >
+              <option value={0}>手动刷新</option>
+              <option value={3}>每 3s</option>
+              <option value={5}>每 5s</option>
+            </select>
+            <select
+              value={autoRefreshSec}
+              onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
+              className="input-field px-2 py-1.5 text-[12px]"
+              title="自动刷新频率"
+            >
+              <option value={0}>手动刷新</option>
+              <option value={3}>每 3s</option>
+              <option value={5}>每 5s</option>
             </select>
             <button onClick={() => void load()} className="btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-[12px] whitespace-nowrap cursor-pointer">
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> 刷新
@@ -770,6 +867,13 @@ export const PortsPage: React.FC = () => {
                     </td>
                   </tr>
                 ))}
+                {!loading && filtered.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="py-10 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                      未匹配到符合条件的端口记录
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

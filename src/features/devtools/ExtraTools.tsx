@@ -133,8 +133,21 @@ const CRON_PRESETS = [
 ];
 
 export const CronTool: React.FC = () => {
-  const openAiWithPrompt = useAppStore((s) => s.openAiWithPrompt);
+  const { openAiWithPrompt, patchAiToolBridge, setAiCodeTarget } = useAppStore();
   const [expr, setExpr] = useState('*/5 * * * *');
+
+  useEffect(() => {
+    patchAiToolBridge({
+      applyCron: (raw: string) => {
+        const line = raw
+          .split('\n')
+          .map((l) => l.trim())
+          .find((l) => l && !l.startsWith('#'));
+        if (line) setExpr(line);
+      },
+    });
+    return () => patchAiToolBridge({ applyCron: undefined });
+  }, [patchAiToolBridge]);
   const parsed = useMemo(() => {
     try { return { data: parseCronSchedule(expr, 10), error: '' }; }
     catch (e) { return { data: null, error: String(e) }; }
@@ -150,12 +163,13 @@ export const CronTool: React.FC = () => {
           </button>
         ))}
         <button
-          onClick={() =>
+          onClick={() => {
+            setAiCodeTarget('cron');
             openAiWithPrompt(
-              `请帮我生成 Cron 表达式（同时给出 5 段标准 Linux Cron 和 6 段 Spring Cron，并说明含义）。当前表达式为 \`${expr}\`，我的调度需求是：`,
+              `请帮我生成 Cron 表达式（把推荐表达式单独放在 \`\`\`cron 代码块中，同时给出 5 段标准 Linux Cron 和 6 段 Spring Cron 并说明含义）。当前表达式为 \`${expr}\`，我的调度需求是：`,
               false,
-            )
-          }
+            );
+          }}
           className="btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] cursor-pointer whitespace-nowrap"
           style={{ color: 'var(--accent)' }}
           title="用 AI 根据自然语言生成 Cron 表达式"

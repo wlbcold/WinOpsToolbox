@@ -43,7 +43,7 @@ interface MongoWorkbenchProps {
 }
 
 export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) => {
-  const { pushToast, confirm, openAiWithPrompt } = useAppStore();
+  const { pushToast, confirm, openAiWithPrompt, patchAiToolBridge, setAiCodeTarget } = useAppStore();
   const [dbs, setDbs] = useState<MongoDbInfo[]>([]);
   const [activeDb, setActiveDb] = useState(connection.databaseName || '');
   const [collections, setCollections] = useState<MongoCollectionInfo[]>([]);
@@ -74,6 +74,15 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
   const [showConsole, setShowConsole] = useState(false);
   const [cmdInput, setCmdInput] = useState('{"dbStats": 1}');
   const [cmdOutput, setCmdOutput] = useState('');
+
+  useEffect(() => {
+    patchAiToolBridge({
+      applyMongoFilter: (json: string) => {
+        setFilterJson(json.trim());
+      },
+    });
+    return () => patchAiToolBridge({ applyMongoFilter: undefined });
+  }, [patchAiToolBridge]);
 
   const loadDbs = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -376,6 +385,7 @@ export const MongoWorkbench: React.FC<MongoWorkbenchProps> = ({ connection }) =>
               />
               <button
                 onClick={() => {
+                  setAiCodeTarget('mongo-filter');
                   const sampleKeys = docs[0] ? Object.keys(docs[0]).slice(0, 24).join(', ') : '未知（尚未加载文档）';
                   openAiWithPrompt(
                     `请帮我为 MongoDB 集合 \`${activeDb || '<db>'}.${activeColl || '<collection>'}\` 编写严格合法的 JSON 查询 Filter（当前 Filter: \`${filterJson}\`）。\n参考示例文档字段：${sampleKeys}\n我的查询条件是：`,

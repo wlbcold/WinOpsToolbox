@@ -111,6 +111,28 @@ interface AppState {
     fillBroadcast?: (cmd: string) => void;
     saveQuickCmd?: (cmd: string) => Promise<void>;
   }) => void;
+  aiCodeTarget: 'api-body' | 'mongo-filter' | 'regex' | 'cron' | null;
+  setAiCodeTarget: (target: 'api-body' | 'mongo-filter' | 'regex' | 'cron' | null) => void;
+  aiToolBridge: {
+    applyApiBody?: (json: string) => void;
+    applyMongoFilter?: (json: string) => void;
+    applyRegex?: (pattern: string) => void;
+    applyCron?: (expr: string) => void;
+  };
+  patchAiToolBridge: (patch: {
+    applyApiBody?: ((json: string) => void) | undefined;
+    applyMongoFilter?: ((json: string) => void) | undefined;
+    applyRegex?: ((pattern: string) => void) | undefined;
+    applyCron?: ((expr: string) => void) | undefined;
+  }) => void;
+
+  opsNavRequest: {
+    tab: 'hosts' | 'env' | 'startup' | 'disk' | 'logs' | 'proxy' | 'audit';
+    diskPath?: string;
+    seq: number;
+  } | null;
+  openOpsTab: (tab: 'hosts' | 'env' | 'startup' | 'disk' | 'logs' | 'proxy' | 'audit', diskPath?: string) => void;
+  clearOpsNavRequest: () => void;
 
   tableDataRefreshSeq: number;
   bumpTableDataRefresh: () => void;
@@ -285,6 +307,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   setAiSshContext: (aiSshContext) => set({ aiSshContext }),
   aiSshBridge: {},
   setAiSshBridge: (aiSshBridge) => set({ aiSshBridge }),
+  aiCodeTarget: null,
+  setAiCodeTarget: (aiCodeTarget) => set({ aiCodeTarget }),
+  aiToolBridge: {},
+  patchAiToolBridge: (patch) => set((s) => ({ aiToolBridge: { ...s.aiToolBridge, ...patch } })),
+  opsNavRequest: null,
+  openOpsTab: (tab, diskPath) =>
+    set({ activePage: 'ops-tools', opsNavRequest: { tab, diskPath, seq: Date.now() } }),
+  clearOpsNavRequest: () => set({ opsNavRequest: null }),
 
   tableDataRefreshSeq: 0,
   bumpTableDataRefresh: () => set((s) => ({ tableDataRefreshSeq: s.tableDataRefreshSeq + 1 })),

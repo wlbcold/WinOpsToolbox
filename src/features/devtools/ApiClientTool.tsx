@@ -63,7 +63,7 @@ function rowsFromTuples(tuples: [string, string][]): KvRow[] {
 }
 
 export const ApiClientTool: React.FC = () => {
-  const { pushToast, openAiWithPrompt } = useAppStore();
+  const { pushToast, openAiWithPrompt, patchAiToolBridge, setAiCodeTarget } = useAppStore();
   const [method, setMethod] = useState('GET');
   const [url, setUrl] = useState('https://httpbin.org/get');
   const [reqTab, setReqTab] = useState<'params' | 'headers' | 'auth' | 'body'>('params');
@@ -97,6 +97,17 @@ export const ApiClientTool: React.FC = () => {
   const [codegenModal, setCodegenModal] = useState<{ lang: 'ts' | 'java' | 'go' | 'rust'; code: string } | null>(null);
 
   const apiListResize = useResizableWidth('winops_api_list_width_v1', 236, 160, 460, 'left');
+
+  useEffect(() => {
+    patchAiToolBridge({
+      applyApiBody: (json: string) => {
+        setReqTab('body');
+        setBodyType('raw');
+        setBody(json);
+      },
+    });
+    return () => patchAiToolBridge({ applyApiBody: undefined });
+  }, [patchAiToolBridge]);
 
   const loadAllFromDb = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -544,12 +555,13 @@ export const ApiClientTool: React.FC = () => {
                   {bodyType === 'raw' && (
                     <div className="flex items-center gap-1.5">
                       <button
-                        onClick={() =>
+                        onClick={() => {
+                          setAiCodeTarget('api-body');
                           openAiWithPrompt(
                             `请为接口 \`${method} ${url}\` 生成一份符合实际业务的合法 JSON Mock 请求体（放在 \`\`\`json 代码块中）。当前请求体参考：\n\`\`\`json\n${body.slice(0, 1500)}\n\`\`\`\n补充说明或字段要求：`,
                             false,
-                          )
-                        }
+                          );
+                        }}
                         className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer"
                         style={{ color: 'var(--accent)' }}
                         title="用 AI 生成 Mock JSON 请求体"

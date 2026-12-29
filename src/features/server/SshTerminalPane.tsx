@@ -60,8 +60,15 @@ export const SshTerminalPane: React.FC<SshTerminalPaneProps> = ({
 
   useEffect(() => {
     const close = () => setCtx(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtx(null);
+    };
     window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 
   const dumpBufferText = (): string => {

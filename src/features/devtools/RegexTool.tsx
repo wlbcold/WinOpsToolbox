@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, Sparkles } from 'lucide-react';
 import { copyToClipboard } from '@/lib/format';
 import { useAppStore } from '@/store/useAppStore';
@@ -14,11 +14,27 @@ const PRESETS = [
 ];
 
 export const RegexTool: React.FC = () => {
-  const { pushToast, openAiWithPrompt } = useAppStore();
+  const { pushToast, openAiWithPrompt, patchAiToolBridge, setAiCodeTarget } = useAppStore();
   const [pattern, setPattern] = useState('(\\w+@[\\w.-]+\\.\\w+)');
   const [flags, setFlags] = useState('gi');
   const [text, setText] = useState('联系邮箱：alice@winops.local、ops@company.cn\n节点 IP：192.168.1.10 / 10.0.0.22\n手机：13800138000\n日期：2026-12-24');
   const [replaceWith, setReplaceWith] = useState('[$1]');
+
+  useEffect(() => {
+    patchAiToolBridge({
+      applyRegex: (raw: string) => {
+        const trimmed = raw.trim().split('\n')[0]?.trim() ?? '';
+        const slashMatch = trimmed.match(/^\/(.+)\/([gimsuy]*)$/);
+        if (slashMatch) {
+          setPattern(slashMatch[1]);
+          if (slashMatch[2]) setFlags(slashMatch[2]);
+        } else {
+          setPattern(trimmed);
+        }
+      },
+    });
+    return () => patchAiToolBridge({ applyRegex: undefined });
+  }, [patchAiToolBridge]);
 
   const toggleFlag = (f: string) =>
     setFlags((prev) => (prev.includes(f) ? prev.replace(f, '') : prev + f));
@@ -81,9 +97,10 @@ export const RegexTool: React.FC = () => {
         </button>
         <button
           onClick={() => {
+            setAiCodeTarget('regex');
             const sample = text.slice(0, 600);
             openAiWithPrompt(
-              `请帮我编写一条 JavaScript 正则表达式（flags: ${flags || 'g'}），当前正则为 \`${pattern}\`，示例文本：\n\`\`\`text\n${sample}\n\`\`\`\n我的匹配需求是：`,
+              `请帮我编写一条 JavaScript 正则表达式（放在 \`\`\`regex 代码块中，flags: ${flags || 'g'}），当前正则为 \`${pattern}\`，示例文本：\n\`\`\`text\n${sample}\n\`\`\`\n我的匹配需求是：`,
               false,
             );
           }}

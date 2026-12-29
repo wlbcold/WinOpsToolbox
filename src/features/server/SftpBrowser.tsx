@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import {
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
+  ChevronRight,
   Copy,
   Download,
   Edit3,
@@ -37,27 +40,82 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
   const [entries, setEntries] = useState<SftpEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [editingFile, setEditingFile] = useState<{ path: string; name: string; content: string; saving: boolean } | null>(null);
+  const [editingFile, setEditingFile] = useState<{
+    path: string;
+    name: string;
+    content: string;
+    originalContent: string;
+    saving: boolean;
+  } | null>(null);
+  const [promptModal, setPromptModal] = useState<{
+    mode: 'mkdir' | 'rename';
+    entry?: SftpEntry;
+    value: string;
+  } | null>(null);
+  const [pathEditMode, setPathEditMode] = useState(false);
+  const [histState, setHistState] = useState<{ items: string[]; idx: number }>({ items: [], idx: -1 });
   const [ctx, setCtx] = useState<{ x: number; y: number; entry: SftpEntry } | null>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
   const pathRef = useRef('/');
   pathRef.current = path;
+  const editingFileRef = useRef(editingFile);
+  editingFileRef.current = editingFile;
+
+  const requestCloseEditor = useCallback(async () => {
+    const cur = editingFileRef.current;
+    if (!cur || cur.saving) return;
+    if (cur.content !== cur.originalContent) {
+      const ok = await confirm({
+        title: `放弃对「${cur.name}」的修改？`,
+        message: '检测到远端文件有尚未保存的更改，关闭后这些修改将丢失。',
+        danger: true,
+        confirmLabel: '放弃修改',
+      });
+      if (!ok) return;
+    }
+    setEditingFile(null);
+  }, [confirm]);
 
   useEffect(() => {
     const close = () => setCtx(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCtx(null);
+        setPromptModal(null);
+        if (editingFileRef.current && !editingFileRef.current.saving) {
+          void requestCloseEditor();
+        }
+      }
+    };
     window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
-  }, []);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [requestCloseEditor]);
 
   const loadDir = useCallback(
-    async (targetPath: string) => {
+    async (targetPath: string, opts: { recordHistory?: boolean; nextHistoryIdx?: number } = {}) => {
       if (!isTauriEnv()) return;
+      const { recordHistory = true, nextHistoryIdx } = opts;
       setLoading(true);
       try {
         const list = await api.sftpListDir(server.id, targetPath);
         setEntries(list);
         setPath(targetPath);
         setPathInput(targetPath);
+        setPathEditMode(false);
+        if (recordHistory) {
+          setHistState((prev) => {
+            const base = prev.items.slice(0, prev.idx + 1);
+            if (base[base.length - 1] === targetPath) return prev;
+            const items = [...base, targetPath];
+            return { items, idx: items.length - 1 };
+          });
+        } else if (typeof nextHistoryIdx === 'number') {
+          setHistState((prev) => ({ ...prev, idx: nextHistoryIdx }));
+        }
       } catch (e) {
         pushToast({ type: 'error', title: 'SFTP 读取目录失败', detail: String(e) });
       } finally {
@@ -68,7 +126,8 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
   );
 
   useEffect(() => {
-    void loadDir('/');
+    setHistState({ items: [], idx: -1 });
+    void loadDir('/', { recordHistory: true });
   }, [server.id, loadDir]);
 
   // Tauri 2 native file drag-and-drop upload
@@ -137,7 +196,7 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
     }
     try {
       const content = await api.sftpReadText(server.id, entry.path);
-      setEditingFile({ path: entry.path, name: entry.name, content, saving: false });
+      setEditingFile({ path: entry.path, name: entry.name, content, originalContent: content, saving: false });
     } catch (e) {
       pushToast({ type: 'warning', title: '无法在线打开', detail: String(e) });
     }
@@ -169,30 +228,58 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
     }
   };
 
-  const handleMkdir = async () => {
-    const name = window.prompt('输入新目录名称：');
-    if (!name?.trim()) return;
-    const remote = path === '/' ? `/${name.trim()}` : `${path.replace(/\/$/, '')}/${name.trim()}`;
-    try {
-      await api.sftpMkdir(server.id, remote);
-      void loadDir(path);
-    } catch (e) {
-      pushToast({ type: 'error', title: '创建目录失败', detail: String(e) });
+  const handleMkdir = () => {
+    setPromptModal({ mode: 'mkdir', value: '' });
+  };
+
+  const handleRename = (entry: SftpEntry) => {
+    setPromptModal({ mode: 'rename', entry, value: entry.name });
+  };
+
+  const submitPromptModal = async () => {
+    if (!promptModal) return;
+    const trimmed = promptModal.value.trim();
+    if (!trimmed) return;
+    if (promptModal.mode === 'mkdir') {
+      const remote = path === '/' ? `/${trimmed}` : `${path.replace(/\/$/, '')}/${trimmed}`;
+      try {
+        await api.sftpMkdir(server.id, remote);
+        setPromptModal(null);
+        void loadDir(path, { recordHistory: false });
+      } catch (e) {
+        pushToast({ type: 'error', title: '创建目录失败', detail: String(e) });
+      }
+    } else if (promptModal.entry) {
+      const entry = promptModal.entry;
+      if (trimmed === entry.name) {
+        setPromptModal(null);
+        return;
+      }
+      const parent = entry.path.slice(0, entry.path.lastIndexOf('/')) || '/';
+      const toPath = parent === '/' ? `/${trimmed}` : `${parent}/${trimmed}`;
+      try {
+        await api.sftpRename(server.id, entry.path, toPath);
+        setPromptModal(null);
+        void loadDir(path, { recordHistory: false });
+      } catch (e) {
+        pushToast({ type: 'error', title: '重命名失败', detail: String(e) });
+      }
     }
   };
 
-  const handleRename = async (entry: SftpEntry) => {
-    const nextName = window.prompt('重命名为：', entry.name);
-    if (!nextName?.trim() || nextName.trim() === entry.name) return;
-    const parent = entry.path.slice(0, entry.path.lastIndexOf('/')) || '/';
-    const toPath = parent === '/' ? `/${nextName.trim()}` : `${parent}/${nextName.trim()}`;
-    try {
-      await api.sftpRename(server.id, entry.path, toPath);
-      void loadDir(path);
-    } catch (e) {
-      pushToast({ type: 'error', title: '重命名失败', detail: String(e) });
+  const breadcrumbs = useMemo(() => {
+    const clean = path.replace(/\/+/g, '/');
+    const segs = clean.split('/').filter(Boolean);
+    const items = [{ label: '/', path: '/' }];
+    let cur = '';
+    for (const seg of segs) {
+      cur = `${cur}/${seg}`;
+      items.push({ label: seg, path: cur });
     }
-  };
+    return items;
+  }, [path]);
+  const canBack = histState.idx > 0;
+  const canForward = histState.idx >= 0 && histState.idx < histState.items.length - 1;
 
   const handleRemove = async (entry: SftpEntry) => {
     const ok = await confirm({
@@ -234,23 +321,81 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
         style={{ background: 'var(--bg-elevated)', borderBottom: '1px solid var(--border)' }}
       >
         <button
+          disabled={!canBack}
+          onClick={() => {
+            const idx = histState.idx - 1;
+            void loadDir(histState.items[idx], { recordHistory: false, nextHistoryIdx: idx });
+          }}
+          className="btn-ghost p-1 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+          title="后退"
+        >
+          <ArrowLeft size={13} />
+        </button>
+        <button
+          disabled={!canForward}
+          onClick={() => {
+            const idx = histState.idx + 1;
+            void loadDir(histState.items[idx], { recordHistory: false, nextHistoryIdx: idx });
+          }}
+          className="btn-ghost p-1 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+          title="前进"
+        >
+          <ArrowRight size={13} />
+        </button>
+        <button
+          disabled={path === '/'}
           onClick={() => {
             const parent = path.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/';
             void loadDir(parent);
           }}
-          className="btn-ghost p-1 cursor-pointer"
+          className="btn-ghost p-1 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
           title="上级目录"
         >
           <ArrowUp size={13} />
         </button>
-        <input
-          value={pathInput}
-          onChange={(e) => setPathInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') void loadDir(pathInput.trim() || '/');
-          }}
-          className="input-field flex-1 min-w-[160px] px-2.5 py-1 font-mono text-[11.5px]"
-        />
+        {pathEditMode ? (
+          <input
+            autoFocus
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+            onBlur={() => setPathEditMode(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void loadDir(pathInput.trim() || '/');
+              if (e.key === 'Escape') {
+                setPathInput(path);
+                setPathEditMode(false);
+              }
+            }}
+            className="input-field flex-1 min-w-[160px] px-2.5 py-1 font-mono text-[11.5px]"
+          />
+        ) : (
+          <div
+            onClick={() => setPathEditMode(true)}
+            className="input-field flex flex-1 min-w-[160px] items-center gap-0.5 overflow-x-auto px-2 py-0.5 font-mono text-[11.5px] cursor-text"
+            title="点击空白处手动输入路径，点击目录名直接跳转"
+          >
+            {breadcrumbs.map((crumb, idx) => {
+              const isLast = idx === breadcrumbs.length - 1;
+              return (
+                <React.Fragment key={crumb.path}>
+                  {idx > 0 && <ChevronRight size={11} className="opacity-45 shrink-0" />}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!isLast) void loadDir(crumb.path);
+                    }}
+                    className={`rounded px-1 py-0.5 whitespace-nowrap ${
+                      isLast ? 'font-semibold cursor-default' : 'hover:bg-[var(--hover-bg)] cursor-pointer'
+                    }`}
+                    style={{ color: isLast ? 'var(--accent)' : 'var(--text-secondary)' }}
+                  >
+                    {crumb.label}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </div>
+        )}
         {!compact && (
           <div className="hidden xl:flex items-center gap-1">
             {QUICK_PATHS.map((qp) => (
@@ -374,12 +519,64 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
         </div>
       )}
 
+      {/* Mkdir / Rename Modal */}
+      {promptModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'rgba(0,0,0,0.6)' }}
+          onClick={() => setPromptModal(null)}
+        >
+          <div
+            className="w-full max-w-sm p-4 shadow-2xl space-y-3"
+            style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-lg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-[14px] font-semibold">
+                {promptModal.mode === 'mkdir' ? '新建远端目录' : `重命名「${promptModal.entry?.name ?? ''}」`}
+              </h3>
+              <button onClick={() => setPromptModal(null)} className="cursor-pointer opacity-70 hover:opacity-100">
+                <X size={15} />
+              </button>
+            </div>
+            <input
+              autoFocus
+              value={promptModal.value}
+              onChange={(e) => setPromptModal({ ...promptModal, value: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submitPromptModal();
+                if (e.key === 'Escape') setPromptModal(null);
+              }}
+              placeholder={promptModal.mode === 'mkdir' ? '输入新目录名称...' : '输入新名称...'}
+              className="input-field w-full px-3 py-1.5 font-mono text-[12.5px]"
+            />
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setPromptModal(null)} className="btn-ghost px-3 py-1.5 text-[12px] cursor-pointer">取消</button>
+              <button
+                disabled={!promptModal.value.trim()}
+                onClick={() => void submitPromptModal()}
+                className="btn-accent px-4 py-1.5 text-[12px] cursor-pointer disabled:opacity-45"
+              >
+                确认
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Online Text Editor Modal */}
       {editingFile && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.65)' }} onClick={() => setEditingFile(null)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.65)' }} onClick={() => void requestCloseEditor()}>
           <div className="flex h-[78vh] w-full max-w-4xl flex-col p-4 shadow-2xl" style={{ background: 'var(--bg-surface)', border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-lg)' }} onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="font-mono text-[13px] font-semibold truncate">{editingFile.path}</span>
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-mono text-[13px] font-semibold truncate">{editingFile.path}</span>
+                {editingFile.content !== editingFile.originalContent && (
+                  <span className="rounded px-1.5 py-0.5 text-[10px] font-medium text-amber-300 shrink-0" style={{ background: 'rgba(245,158,11,0.16)' }}>
+                    未保存修改
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => {
@@ -404,7 +601,7 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
                       await api.sftpWriteText(server.id, editingFile.path, editingFile.content);
                       pushToast({ type: 'success', title: '远端文件已保存' });
                       setEditingFile(null);
-                      void loadDir(path);
+                      void loadDir(path, { recordHistory: false });
                     } catch (e) {
                       pushToast({ type: 'error', title: '保存远端文件失败', detail: String(e) });
                       setEditingFile((prev) => (prev ? { ...prev, saving: false } : null));
@@ -414,14 +611,36 @@ export const SftpBrowser: React.FC<SftpBrowserProps> = ({ server, compact = fals
                 >
                   <Save size={12} /> {editingFile.saving ? '保存中...' : '保存写回'}
                 </button>
-                <button onClick={() => setEditingFile(null)} className="cursor-pointer opacity-70 hover:opacity-100"><X size={16} /></button>
+                <button onClick={() => void requestCloseEditor()} className="cursor-pointer opacity-70 hover:opacity-100"><X size={16} /></button>
               </div>
             </div>
             <textarea
               value={editingFile.content}
               onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && !editingFile.saving) {
+                  e.preventDefault();
+                  const cur = editingFile;
+                  setEditingFile({ ...cur, saving: true });
+                  void api
+                    .sftpWriteText(server.id, cur.path, cur.content)
+                    .then(() => {
+                      pushToast({ type: 'success', title: '远端文件已保存 (Ctrl+S)' });
+                      setEditingFile(null);
+                      void loadDir(path);
+                    })
+                    .catch((err) => {
+                      pushToast({ type: 'error', title: '保存远端文件失败', detail: String(err) });
+                      setEditingFile((prev) => (prev ? { ...prev, saving: false } : null));
+                    });
+                }
+              }}
               className="input-field flex-1 w-full p-3 font-mono text-[12.5px] leading-relaxed selectable resize-none"
             />
+            <div className="mt-1.5 flex justify-between text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+              <span>Ctrl+S 直接写回远端 · Esc 关闭</span>
+              <span className="font-mono">{editingFile.content.length} 字符</span>
+            </div>
           </div>
         </div>
       )}

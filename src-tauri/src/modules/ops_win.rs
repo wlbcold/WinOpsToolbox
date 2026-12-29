@@ -397,6 +397,48 @@ pub fn scan_disk_usage(root: &str) -> Result<Vec<DiskUsageNode>, String> {
     Ok(nodes)
 }
 
+pub fn move_to_recycle_bin(target: &str) -> Result<(), String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    let normalized = trimmed.replace('/', "\\");
+    let no_trail = normalized.trim_end_matches('\\');
+    // Refuse drive roots like "C:" / "C:\" or UNC roots like "\\server\share"
+    if no_trail.len() <= 2 && no_trail.ends_with(':') {
+        return Err("安全拦截：禁止删除磁盘根目录".to_string());
+    }
+    if normalized.starts_with("\\\\") {
+        let segs: Vec<&str> = normalized[2..].split('\\').filter(|s| !s.is_empty()).collect();
+        if segs.len() <= 2 {
+            return Err("安全拦截：禁止删除网络共享根目录".to_string());
+        }
+    }
+    let p = Path::new(trimmed);
+    if !p.exists() {
+        return Err(format!("路径不存在: {trimmed}"));
+    }
+    let is_dir = p.is_dir();
+    let safe_path = trimmed.replace('\'', "''");
+    let script = if is_dir {
+        format!(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('{safe_path}', 'OnlyErrorDialogs', 'SendToRecycleBin')"
+        )
+    } else {
+        format!(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{safe_path}', 'OnlyErrorDialogs', 'SendToRecycleBin')"
+        )
+    };
+    let out = hidden_command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| format!("移入回收站失败: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("移入回收站失败: {}", decode_cmd_output(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
 // ---------- Log File Tail ----------
 
 pub fn read_log_tail(file_path: &str, from_offset: Option<u64>, max_bytes: usize) -> Result<LogTailChunk, String> {

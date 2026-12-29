@@ -68,8 +68,15 @@ jobs:
             - **安装版（推荐）**：`WinOps Toolbox_*_x64-setup.exe`（NSIS 安装器，支持简体中文 / English）
             - **免安装便携版**：`WinOpsToolbox-*-portable-x64.exe`（双击即用；在同级目录放一个空文件 `.portable` 即可将配置与 SQLite 数据保存在本地 `./data/`）
 
+            ## v1.3.1 更新重点
+            - **磁盘分析交互全面升级**：后退/前进/上一级（`Alt+←`/`→`/`↑`）、可点击面包屑、`.. 返回上一级`、盘符快捷切换、按名称/大小/文件数排序、当前层过滤、扫描结果缓存秒开与安全**移入回收站**（记录审计日志，硬性拦截根目录）
+            - **模块联动与系统细节**：工作台/系统监控磁盘卷卡片直达磁盘分析，工作台直达审计日志；进程/服务/端口支持可选自动刷新（3s/5s）、`Esc` 清空搜索与空状态提示
+            - **SFTP 浏览器升级**：内置新建目录/重命名弹窗、后退/前进 + 可点击面包屑路径栏、在线编辑 `Ctrl+S` / `Esc` 与未保存修改防误关确认
+            - **AI ↔ 工具箱一键回填**：AI 代码块一键填回 API Body、MongoDB Filter、正则测试与 Cron 输入框
+            - **Hosts / 网络诊断 / SSH 完善**：Hosts 方案预览、Diff 差异对比、`Ctrl+S` 与未保存提示；日志 Tail 自动滚底开关与复制/清空；网络诊断全 Tab 回车执行与复制结果；SSH 标签中键关闭与右键菜单 `Esc` 关闭
+
             ## 主要功能
-            - **AI 运维与 SQL 助手（v1.3.0 新增）**：兼容本地 Ollama / LM Studio 及 DeepSeek / 通义 / 智谱 / 硅基流动 / 小米 MiMo / OpenAI；支持模型列表拉取、SQL 生成与报错修复、本机只读工具调用（进程/端口/服务/资源），并接入 SSH/SFTP、Docker 日志、正则/Cron/Diff/API、运维套件与 Mongo/Kafka/Redis（写操作/终端回车均须人工确认）
+            - **AI 运维与 SQL 助手**：兼容本地 Ollama / LM Studio 及 DeepSeek / 通义 / 智谱 / 硅基流动 / 小米 MiMo / OpenAI；支持模型列表拉取、SQL 生成与报错修复、本机只读工具调用（进程/端口/服务/资源），并接入 SSH/SFTP、Docker 日志、正则/Cron/Diff/API、运维套件与 Mongo/Kafka/Redis（写操作/终端回车均须人工确认）
             - **多模块状态保活**：切换数据库 / SSH / 运维套件 / 工具箱 / 网络诊断时保留选中状态、标签页、滚动位置与终端会话
             - 本机运维：系统监控、进程管理、Windows 服务管理（修复中文乱码）、端口占用与一键释放、运维套件（Hosts / 环境变量 / 系统代理 / 启动项 / 磁盘分析 / 日志 Tail / 审计日志）
             - 数据库与中间件：MySQL / PostgreSQL / SQL Server / SQLite / ClickHouse / MongoDB / Redis（支持 TLS）/ Kafka / MQTT

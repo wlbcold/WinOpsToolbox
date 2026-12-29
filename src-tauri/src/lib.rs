@@ -1310,6 +1310,26 @@ async fn disk_scan_usage(root: String) -> Result<Vec<ops_win::DiskUsageNode>, St
 }
 
 #[tauri::command]
+async fn disk_move_to_trash(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let target = path.clone();
+    let res = tokio::task::spawn_blocking(move || ops_win::move_to_recycle_bin(&target))
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(conn) = state.db.lock() {
+        storage::record_op_log(
+            &conn,
+            "OPS",
+            "",
+            "warning",
+            "移入回收站",
+            &path,
+            if res.is_ok() { "ok" } else { "error" },
+        );
+    }
+    res
+}
+
+#[tauri::command]
 fn log_read_tail(file_path: String, from_offset: Option<u64>, max_bytes: usize) -> Result<ops_win::LogTailChunk, String> {
     ops_win::read_log_tail(&file_path, from_offset, max_bytes)
 }
@@ -1775,6 +1795,7 @@ pub fn run() {
             startup_remove_item,
             tasks_list,
             disk_scan_usage,
+            disk_move_to_trash,
             log_read_tail,
             sys_get_proxy,
             sys_set_proxy,

@@ -103,6 +103,8 @@ export const AiDrawer: React.FC = () => {
     aiSqlBridge,
     aiSshContext,
     aiSshBridge,
+    aiCodeTarget,
+    aiToolBridge,
     openAiSettings,
     jumpToProcess,
     setActivePage,
@@ -319,6 +321,16 @@ export const AiDrawer: React.FC = () => {
         const code = (nl >= 0 ? inner.slice(nl + 1) : inner).trim();
         const isSql = ['sql', 'mysql', 'postgres', 'postgresql', 'sqlite', 'tsql', 'clickhouse'].includes(lang);
         const isShell = ['bash', 'sh', 'shell', 'zsh', 'linux', 'powershell', 'ps1', 'cmd'].includes(lang);
+        const trimmedCode = code.trim();
+        const isJsonLike = ['json', 'jsonc'].includes(lang) || trimmedCode.startsWith('{') || trimmedCode.startsWith('[');
+        const showApiBodyFill = Boolean(aiToolBridge.applyApiBody) && (aiCodeTarget === 'api-body' || (activePage === 'devtools' && isJsonLike));
+        const showMongoFilterFill = Boolean(aiToolBridge.applyMongoFilter) && (aiCodeTarget === 'mongo-filter' || (activePage === 'database' && isJsonLike));
+        const showRegexFill =
+          Boolean(aiToolBridge.applyRegex) &&
+          (aiCodeTarget === 'regex' || ['regex', 're', 'regexp'].includes(lang));
+        const showCronFill =
+          Boolean(aiToolBridge.applyCron) &&
+          (aiCodeTarget === 'cron' || ['cron', 'crontab'].includes(lang));
         return (
           <div
             key={idx}
@@ -340,6 +352,58 @@ export const AiDrawer: React.FC = () => {
                 >
                   <Copy size={10} /> 复制
                 </button>
+                {showApiBodyFill && (
+                  <button
+                    onClick={() => {
+                      aiToolBridge.applyApiBody?.(code);
+                      pushToast({ type: 'success', title: '已填入 API 请求体' });
+                    }}
+                    className="btn-ghost flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] cursor-pointer"
+                    style={{ color: 'var(--accent)' }}
+                    title="直接填入接口请求 Body（Raw / JSON）"
+                  >
+                    <CornerDownLeft size={10} /> 填 API Body
+                  </button>
+                )}
+                {showMongoFilterFill && (
+                  <button
+                    onClick={() => {
+                      aiToolBridge.applyMongoFilter?.(code);
+                      pushToast({ type: 'success', title: '已填入 MongoDB Filter（请点击查询生效）' });
+                    }}
+                    className="btn-ghost flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] cursor-pointer"
+                    style={{ color: 'var(--accent)' }}
+                    title="填入 MongoDB Filter 查询框（不自动查询）"
+                  >
+                    <CornerDownLeft size={10} /> 填 Filter
+                  </button>
+                )}
+                {showRegexFill && (
+                  <button
+                    onClick={() => {
+                      aiToolBridge.applyRegex?.(code);
+                      pushToast({ type: 'success', title: '已填入正则表达式测试框' });
+                    }}
+                    className="btn-ghost flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] cursor-pointer"
+                    style={{ color: 'var(--accent)' }}
+                    title="填入正则测试工具（自动去除首尾 /.../ 包裹）"
+                  >
+                    <CornerDownLeft size={10} /> 填回正则
+                  </button>
+                )}
+                {showCronFill && (
+                  <button
+                    onClick={() => {
+                      aiToolBridge.applyCron?.(code);
+                      pushToast({ type: 'success', title: '已填入 Cron 表达式' });
+                    }}
+                    className="btn-ghost flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] cursor-pointer"
+                    style={{ color: 'var(--accent)' }}
+                    title="填入 Cron 解析器输入框"
+                  >
+                    <CornerDownLeft size={10} /> 填回 Cron
+                  </button>
+                )}
                 {isShell && (
                   <>
                     <button

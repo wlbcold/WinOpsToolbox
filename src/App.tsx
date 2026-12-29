@@ -164,7 +164,9 @@ export function App() {
       )}
       {visitedPages.has('ops-tools') && (
         <div className={activePage === 'ops-tools' ? 'h-full w-full' : 'hidden'}>
-          <ErrorBoundary key="ops-tools"><OpsToolsPage /></ErrorBoundary>
+          <ErrorBoundary key="ops-tools">
+            <OpsToolsPage disks={snapshot?.disks.map((d) => d.mountPoint) ?? []} />
+          </ErrorBoundary>
         </div>
       )}
       {visitedPages.has('devtools') && (

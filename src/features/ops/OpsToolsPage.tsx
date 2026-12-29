@@ -2,11 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import {
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
+  ChevronRight,
   ClipboardList,
+  Copy,
+  CornerLeftUp,
   Download,
   FileText,
   FolderOpen,
+  GitCompare,
   Globe,
   HardDrive,
   History,
@@ -24,8 +30,9 @@ import {
   X,
 } from 'lucide-react';
 import { api, isTauriEnv } from '@/lib/ipc';
-import { downloadTextFile, formatBytes, formatTimeShort } from '@/lib/format';
+import { copyToClipboard, downloadTextFile, formatBytes, formatTimeShort } from '@/lib/format';
 import { EnvBadge } from '@/components/Common';
+import { computeLineDiff } from '@/features/devtools/extraUtils';
 import { useAppStore } from '@/store/useAppStore';
 import type {
   DiskUsageNode,
@@ -39,8 +46,19 @@ import type {
 
 type OpsTab = 'hosts' | 'env' | 'startup' | 'disk' | 'logs' | 'proxy' | 'audit';
 
-export const OpsToolsPage: React.FC = () => {
+export const OpsToolsPage: React.FC<{ disks?: string[] }> = ({ disks = [] }) => {
+  const { opsNavRequest, clearOpsNavRequest } = useAppStore();
   const [tab, setTab] = useState<OpsTab>('hosts');
+  const [externalDiskNav, setExternalDiskNav] = useState<{ path: string; seq: number } | null>(null);
+
+  useEffect(() => {
+    if (!opsNavRequest) return;
+    setTab(opsNavRequest.tab);
+    if (opsNavRequest.tab === 'disk' && opsNavRequest.diskPath) {
+      setExternalDiskNav({ path: opsNavRequest.diskPath, seq: opsNavRequest.seq });
+    }
+    clearOpsNavRequest();
+  }, [opsNavRequest, clearOpsNavRequest]);
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden p-5">
@@ -84,7 +102,7 @@ export const OpsToolsPage: React.FC = () => {
         {tab === 'hosts' && <HostsTab />}
         {tab === 'env' && <EnvVarsTab />}
         {tab === 'startup' && <StartupTab />}
-        {tab === 'disk' && <DiskUsageTab />}
+        {tab === 'disk' && <DiskUsageTab disks={disks} externalNav={externalDiskNav} />}
         {tab === 'logs' && <LogTailTab />}
         {tab === 'proxy' && <ProxyConsoleTab />}
         {tab === 'audit' && <AuditLogsTab />}
@@ -98,9 +116,18 @@ export const OpsToolsPage: React.FC = () => {
 const HostsTab: React.FC = () => {
   const { pushToast, confirm } = useAppStore();
   const [content, setContent] = useState('');
+  const [savedContent, setSavedContent] = useState('');
   const [profiles, setProfiles] = useState<HostsProfile[]>([]);
   const [backups, setBackups] = useState<HostsBackupItem[]>([]);
   const [saving, setSaving] = useState(false);
+  const [profileDraftOpen, setProfileDraftOpen] = useState(false);
+  const [profileDraftName, setProfileDraftName] = useState('');
+  const [showDiff, setShowDiff] = useState(false);
+  const dirty = content !== savedContent;
+  const diffLines = useMemo(
+    () => (showDiff && dirty ? computeLineDiff(savedContent, content, false) : []),
+    [showDiff, dirty, savedContent, content],
+  );
 
   const loadAll = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -111,6 +138,7 @@ const HostsTab: React.FC = () => {
         api.hostsListBackups(),
       ]);
       setContent(raw);
+      setSavedContent(raw);
       setProfiles(profs);
       setBackups(baks);
     } catch (e) {
@@ -125,6 +153,7 @@ const HostsTab: React.FC = () => {
     try {
       const bak = await api.hostsWriteFile(nextContent);
       setContent(nextContent);
+      setSavedContent(nextContent);
       pushToast({ type: 'success', title: 'Hosts 已保存并刷新 DNS', detail: `已自动备份：${bak}` });
       setBackups(await api.hostsListBackups());
     } catch (e) {
@@ -135,11 +164,17 @@ const HostsTab: React.FC = () => {
   };
 
   const handleSaveProfile = async () => {
-    const name = window.prompt('输入 Hosts 方案名称（如：开发环境 / 测试环境）：');
-    if (!name?.trim()) return;
-    await api.hostsSaveProfile(null, name.trim(), content, false);
-    setProfiles(await api.hostsListProfiles());
-    pushToast({ type: 'success', title: `已保存方案「${name.trim()}」` });
+    const name = profileDraftName.trim();
+    if (!name) return;
+    try {
+      await api.hostsSaveProfile(null, name, content, false);
+      setProfiles(await api.hostsListProfiles());
+      setProfileDraftName('');
+      setProfileDraftOpen(false);
+      pushToast({ type: 'success', title: `已保存方案「${name}」` });
+    } catch (e) {
+      pushToast({ type: 'error', title: '保存方案失败', detail: String(e) });
+    }
   };
 
   return (
@@ -148,14 +183,60 @@ const HostsTab: React.FC = () => {
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[12px] font-semibold">
             <span>已保存方案 ({profiles.length})</span>
-            <button onClick={() => void handleSaveProfile()} className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer">
+            <button
+              onClick={() => setProfileDraftOpen((v) => !v)}
+              className="btn-ghost flex items-center gap-1 px-2 py-0.5 text-[11px] cursor-pointer"
+            >
               <Plus size={11} /> 另存当前
             </button>
           </div>
+          {profileDraftOpen && (
+            <div className="flex items-center gap-1">
+              <input
+                autoFocus
+                value={profileDraftName}
+                onChange={(e) => setProfileDraftName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleSaveProfile();
+                  if (e.key === 'Escape') {
+                    setProfileDraftOpen(false);
+                    setProfileDraftName('');
+                  }
+                }}
+                placeholder="方案名（如：开发环境）"
+                className="input-field flex-1 min-w-0 px-2 py-1 text-[11.5px]"
+              />
+              <button
+                disabled={!profileDraftName.trim()}
+                onClick={() => void handleSaveProfile()}
+                className="btn-accent px-2 py-1 text-[11px] cursor-pointer disabled:opacity-45"
+              >
+                保存
+              </button>
+            </div>
+          )}
           {profiles.map((p) => (
             <div key={p.id} className="flex items-center justify-between gap-1 rounded-md p-2" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
-              <button onClick={() => void handleApply(p.content)} className="flex-1 text-left text-[12px] truncate hover:text-[var(--accent)] cursor-pointer" title="点击应用此方案">
+              <button
+                onClick={() => {
+                  setContent(p.content);
+                  pushToast({ type: 'info', title: `已载入方案「${p.name}」到编辑器`, detail: '确认无误后点击「保存并生效」写入 hosts' });
+                }}
+                className="flex-1 text-left text-[12px] truncate hover:text-[var(--accent)] cursor-pointer"
+                title="点击载入预览（不会立即覆盖系统 hosts）"
+              >
                 {p.name}
+              </button>
+              <button
+                onClick={async () => {
+                  const ok = await confirm({ title: `应用方案「${p.name}」`, message: '将用该方案覆盖系统 hosts 文件（自动创建备份并刷新 DNS）。', confirmLabel: '确认应用' });
+                  if (ok) void handleApply(p.content);
+                }}
+                className="btn-ghost px-1.5 py-0.5 text-[10.5px] cursor-pointer shrink-0"
+                style={{ color: 'var(--accent)' }}
+                title="确认后直接写入系统 hosts"
+              >
+                应用
               </button>
               <button
                 onClick={async () => {
@@ -164,7 +245,7 @@ const HostsTab: React.FC = () => {
                   await api.hostsDeleteProfile(p.id);
                   setProfiles(await api.hostsListProfiles());
                 }}
-                className="text-red-400 opacity-70 hover:opacity-100 cursor-pointer"
+                className="text-red-400 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
               >
                 <Trash2 size={12} />
               </button>
@@ -195,23 +276,80 @@ const HostsTab: React.FC = () => {
       </aside>
 
       <div className="flex flex-1 flex-col min-w-0 min-h-0 gap-2">
-        <div className="flex items-center justify-between gap-2 shrink-0">
-          <span className="font-mono text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
-            C:\Windows\System32\drivers\etc\hosts（修改需管理员权限，保存自动备份并 flushdns）
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-mono text-[11.5px] truncate" style={{ color: 'var(--text-secondary)' }}>
+              C:\Windows\System32\drivers\etc\hosts（保存自动备份并 flushdns）
+            </span>
+            {dirty && (
+              <span className="rounded px-1.5 py-0.5 text-[10px] font-medium text-amber-300 shrink-0" style={{ background: 'rgba(245,158,11,0.16)' }}>
+                未保存修改
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-2">
+            {dirty && (
+              <>
+                <button
+                  onClick={() => setShowDiff((v) => !v)}
+                  className="btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] cursor-pointer"
+                  style={{ color: showDiff ? 'var(--accent)' : undefined, borderColor: showDiff ? 'var(--accent)' : undefined }}
+                  title="对比当前系统 hosts 与编辑器预览差异"
+                >
+                  <GitCompare size={12} /> {showDiff ? '返回编辑' : '对比差异'}
+                </button>
+                <button
+                  onClick={() => {
+                    setContent(savedContent);
+                    setShowDiff(false);
+                  }}
+                  className="btn-ghost px-2.5 py-1.5 text-[11.5px] cursor-pointer"
+                  title="放弃当前编辑器中的未保存修改"
+                >
+                  还原
+                </button>
+              </>
+            )}
             <button onClick={() => void loadAll()} className="btn-ghost p-1.5 cursor-pointer" title="重新读取"><RefreshCw size={13} /></button>
-            <button disabled={saving} onClick={() => void handleApply()} className="btn-accent flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium cursor-pointer">
+            <button disabled={saving} onClick={() => void handleApply()} className="btn-accent flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-50">
               <Save size={13} /> 保存并生效
             </button>
           </div>
         </div>
-        <textarea
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          className="input-field flex-1 w-full p-3 font-mono text-[12.5px] leading-relaxed selectable resize-none"
-          placeholder="# 127.0.0.1 local.dev"
-        />
+        {showDiff && dirty ? (
+          <div className="flex-1 min-h-0 overflow-auto rounded-lg font-mono text-[12px] selectable" style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}>
+            {diffLines.map((l, i) => (
+              <div
+                key={i}
+                className="flex px-2 py-0.5 whitespace-pre-wrap break-all"
+                style={{
+                  background:
+                    l.kind === 'add' ? 'rgba(16,185,129,0.16)' : l.kind === 'del' ? 'rgba(239,68,68,0.16)' : 'transparent',
+                  color:
+                    l.kind === 'add' ? '#6ee7b7' : l.kind === 'del' ? '#fca5a5' : 'var(--text-primary)',
+                }}
+              >
+                <span className="w-8 shrink-0 opacity-45 select-none">{l.leftNo ?? ''}</span>
+                <span className="w-8 shrink-0 opacity-45 select-none">{l.rightNo ?? ''}</span>
+                <span className="w-4 shrink-0 select-none font-bold">{l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}</span>
+                <span className="flex-1">{l.text}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <textarea
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                e.preventDefault();
+                void handleApply();
+              }
+            }}
+            className="input-field flex-1 w-full p-3 font-mono text-[12.5px] leading-relaxed selectable resize-none"
+            placeholder="# 127.0.0.1 local.dev"
+          />
+        )}
       </div>
     </div>
   );
@@ -283,7 +421,14 @@ const EnvVarsTab: React.FC = () => {
             {sc === 'User' ? '用户变量 (HKCU)' : '系统变量 (HKLM)'}
           </button>
         ))}
-        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="筛选变量名或值..." className="input-field w-56 px-2.5 py-1 text-[12px]" />
+        <div className="relative">
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="筛选变量名或值..." className="input-field w-56 px-2.5 pr-7 py-1 text-[12px]" />
+          {search && (
+            <button onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer" title="清空">
+              <X size={12} />
+            </button>
+          )}
+        </div>
         <button onClick={() => setEditing({ scope, name: '', value: '' })} className="btn-accent flex items-center gap-1 px-3 py-1 text-[12px] cursor-pointer">
           <Plus size={12} /> 新建变量
         </button>
@@ -295,8 +440,15 @@ const EnvVarsTab: React.FC = () => {
           <table className="data-table">
             <thead><tr><th className="w-44">变量名</th><th>值</th><th className="w-20 text-right">操作</th></tr></thead>
             <tbody>
-              {filtered.map((v) => (
-                <tr key={`${v.scope}-${v.name}`} onClick={() => void openEdit(v)} className="cursor-pointer">
+              {filtered.map((v) => {
+                const selected = editing?.name === v.name && editing?.scope === v.scope;
+                return (
+                <tr
+                  key={`${v.scope}-${v.name}`}
+                  onClick={() => void openEdit(v)}
+                  className="cursor-pointer"
+                  style={{ background: selected ? 'var(--accent-soft)' : undefined }}
+                >
                   <td className="font-mono font-semibold">{v.name}</td>
                   <td className="font-mono text-[11.5px] max-w-[420px] truncate">{v.value}</td>
                   <td className="text-right">
@@ -318,7 +470,15 @@ const EnvVarsTab: React.FC = () => {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={3} className="py-10 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                    未匹配到环境变量
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -335,7 +495,9 @@ const EnvVarsTab: React.FC = () => {
                 <div className="flex items-center gap-2 text-[11px]">
                   <button onClick={() => setPathRows([...pathRows, ''])} className="btn-ghost px-2 py-0.5 cursor-pointer">+ 添加路径</button>
                   <button onClick={() => setPathRows(Array.from(new Set(pathRows.map((p) => p.trim()).filter(Boolean))))} className="btn-ghost px-2 py-0.5 cursor-pointer">去重</button>
-                  <span className="opacity-60">红色 = 本地目录不存在</span>
+                  <span className="opacity-60">
+                    共 {pathRows.length} 项（失效 {pathRows.filter((p) => p.trim() && pathExists[p] === false).length} 项标红）
+                  </span>
                 </div>
                 <div className="flex-1 overflow-y-auto space-y-1">
                   {pathRows.map((p, idx) => {
@@ -375,6 +537,7 @@ const StartupTab: React.FC = () => {
   const [sub, setSub] = useState<'startup' | 'tasks'>('startup');
   const [startups, setStartups] = useState<StartupItem[]>([]);
   const [tasks, setTasks] = useState<ScheduledTaskItem[]>([]);
+  const [query, setQuery] = useState('');
 
   const loadAll = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -389,23 +552,52 @@ const StartupTab: React.FC = () => {
 
   useEffect(() => { void loadAll(); }, [loadAll]);
 
+  const filteredStartups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return startups;
+    return startups.filter(
+      (it) => it.name.toLowerCase().includes(q) || it.command.toLowerCase().includes(q) || it.scope.toLowerCase().includes(q),
+    );
+  }, [startups, query]);
+
+  const filteredTasks = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return tasks;
+    return tasks.filter(
+      (t) => t.name.toLowerCase().includes(q) || t.path.toLowerCase().includes(q) || t.state.toLowerCase().includes(q),
+    );
+  }, [tasks, query]);
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
-      <div className="flex items-center gap-2 shrink-0">
-        <button onClick={() => setSub('startup')} className="btn-ghost px-3 py-1 text-[12px] cursor-pointer" style={{ color: sub === 'startup' ? 'var(--accent)' : undefined }}>
-          开机启动项 ({startups.length})
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <button onClick={() => setSub('startup')} className="btn-ghost px-3 py-1 text-[12px] cursor-pointer" style={{ color: sub === 'startup' ? 'var(--accent)' : undefined, borderColor: sub === 'startup' ? 'var(--accent)' : undefined }}>
+          开机启动项 ({filteredStartups.length}/{startups.length})
         </button>
-        <button onClick={() => setSub('tasks')} className="btn-ghost px-3 py-1 text-[12px] cursor-pointer" style={{ color: sub === 'tasks' ? 'var(--accent)' : undefined }}>
-          第三方计划任务 ({tasks.length})
+        <button onClick={() => setSub('tasks')} className="btn-ghost px-3 py-1 text-[12px] cursor-pointer" style={{ color: sub === 'tasks' ? 'var(--accent)' : undefined, borderColor: sub === 'tasks' ? 'var(--accent)' : undefined }}>
+          第三方计划任务 ({filteredTasks.length}/{tasks.length})
         </button>
-        <button onClick={() => void loadAll()} className="ml-auto btn-ghost p-1.5 cursor-pointer"><RefreshCw size={13} /></button>
+        <div className="relative">
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={sub === 'startup' ? '筛选启动项名 / 路径...' : '筛选任务名 / 路径 / 状态...'}
+            className="input-field w-52 px-2.5 pr-7 py-1 text-[12px]"
+          />
+          {query && (
+            <button onClick={() => setQuery('')} className="absolute right-2 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer" title="清空">
+              <X size={12} />
+            </button>
+          )}
+        </div>
+        <button onClick={() => void loadAll()} className="ml-auto btn-ghost p-1.5 cursor-pointer" title="刷新"><RefreshCw size={13} /></button>
       </div>
       <div className="flex-1 overflow-auto rounded-lg" style={{ border: '1px solid var(--border)' }}>
         {sub === 'startup' ? (
           <table className="data-table">
             <thead><tr><th>名称</th><th>作用域</th><th>启动命令 / 路径</th><th className="w-28 text-right">操作</th></tr></thead>
             <tbody>
-              {startups.map((it, i) => (
+              {filteredStartups.map((it, i) => (
                 <tr key={i}>
                   <td className="font-semibold">{it.name}</td>
                   <td className="text-[11px] opacity-75">{it.scope}</td>
@@ -444,13 +636,20 @@ const StartupTab: React.FC = () => {
                   </td>
                 </tr>
               ))}
+              {filteredStartups.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="py-10 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                    暂无匹配的开机启动项
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         ) : (
           <table className="data-table">
             <thead><tr><th>任务名称</th><th>路径</th><th>状态</th><th className="w-24 text-right">操作</th></tr></thead>
             <tbody>
-              {tasks.map((t, i) => (
+              {filteredTasks.map((t, i) => (
                 <tr key={i}>
                   <td className="font-semibold">{t.name}</td>
                   <td className="font-mono text-[11.5px] opacity-75">{t.path}</td>
@@ -472,6 +671,13 @@ const StartupTab: React.FC = () => {
                   </td>
                 </tr>
               ))}
+              {filteredTasks.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="py-10 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                    暂无匹配的计划任务
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         )}
@@ -482,49 +688,401 @@ const StartupTab: React.FC = () => {
 
 // ---------- 4. Disk Space Analyzer (Light TreeSize) ----------
 
-const DiskUsageTab: React.FC = () => {
-  const pushToast = useAppStore((s) => s.pushToast);
+function normalizeWinPath(raw: string): string {
+  const trimmed = raw.trim().replace(/\//g, '\\');
+  if (!trimmed) return '';
+  const isUnc = trimmed.startsWith('\\\\');
+  const body = (isUnc ? trimmed.slice(2) : trimmed).replace(/\\{2,}/g, '\\');
+  let norm = isUnc ? `\\\\${body}` : body;
+  if (/^[A-Za-z]:$/.test(norm)) return `${norm}\\`;
+  if (/^[A-Za-z]:\\$/.test(norm)) return norm;
+  if (isUnc) {
+    const segs = norm.slice(2).split('\\').filter(Boolean);
+    if (segs.length <= 2) return `\\\\${segs.join('\\')}`;
+    return `\\\\${segs.join('\\')}`;
+  }
+  return norm.replace(/\\+$/, '');
+}
+
+function getParentWinPath(raw: string): string | null {
+  const norm = normalizeWinPath(raw);
+  if (!norm) return null;
+  if (/^[A-Za-z]:\\$/.test(norm)) return null;
+  if (norm.startsWith('\\\\')) {
+    const segs = norm.slice(2).split('\\').filter(Boolean);
+    if (segs.length <= 2) return null;
+    return `\\\\${segs.slice(0, -1).join('\\')}`;
+  }
+  const idx = norm.lastIndexOf('\\');
+  if (idx < 0) return null;
+  const parent = norm.slice(0, idx);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+}
+
+function buildBreadcrumbs(raw: string): { label: string; path: string }[] {
+  const norm = normalizeWinPath(raw);
+  if (!norm) return [];
+  if (norm.startsWith('\\\\')) {
+    const segs = norm.slice(2).split('\\').filter(Boolean);
+    if (segs.length < 2) return [{ label: norm, path: norm }];
+    const shareRoot = `\\\\${segs[0]}\\${segs[1]}`;
+    const crumbs = [{ label: shareRoot, path: shareRoot }];
+    let cur = shareRoot;
+    for (const seg of segs.slice(2)) {
+      cur = `${cur}\\${seg}`;
+      crumbs.push({ label: seg, path: cur });
+    }
+    return crumbs;
+  }
+  const match = norm.match(/^([A-Za-z]:)\\?(.*)$/);
+  if (!match) return [{ label: norm, path: norm }];
+  const driveRoot = `${match[1]}\\`;
+  const crumbs = [{ label: driveRoot, path: driveRoot }];
+  const rest = match[2] ? match[2].split('\\').filter(Boolean) : [];
+  let cur = match[1];
+  for (const seg of rest) {
+    cur = `${cur}\\${seg}`;
+    crumbs.push({ label: seg, path: cur });
+  }
+  return crumbs;
+}
+
+const DiskUsageTab: React.FC<{
+  disks: string[];
+  externalNav: { path: string; seq: number } | null;
+}> = ({ disks, externalNav }) => {
+  const { pushToast, confirm } = useAppStore();
   const [root, setRoot] = useState('C:\\');
+  const [currentPath, setCurrentPath] = useState('');
   const [nodes, setNodes] = useState<DiskUsageNode[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [fromCache, setFromCache] = useState(false);
+  const [filterText, setFilterText] = useState('');
+  const [sortState, setSortState] = useState<{ key: 'name' | 'size' | 'count'; asc: boolean }>({ key: 'size', asc: false });
+  const [histState, setHistState] = useState<{ items: string[]; idx: number }>({ items: [], idx: -1 });
+  const cacheRef = useRef<Map<string, DiskUsageNode[]>>(new Map());
+  const scanSeqRef = useRef(0);
+  const lastExtSeqRef = useRef(0);
 
-  const scan = async (target = root) => {
-    if (!isTauriEnv()) return;
-    setScanning(true);
-    try {
+  const navigate = useCallback(
+    async (rawTarget: string, opts: { force?: boolean; recordHistory?: boolean; nextHistoryIdx?: number } = {}) => {
+      if (!isTauriEnv()) return;
+      const target = normalizeWinPath(rawTarget);
+      if (!target) return;
+      const { force = false, recordHistory = true } = opts;
+      const cacheKey = target.toLowerCase();
+
       setRoot(target);
-      setNodes(await api.diskScanUsage(target));
+      setCurrentPath(target);
+      if (recordHistory) {
+        setHistState((prev) => {
+          const base = prev.items.slice(0, prev.idx + 1);
+          if (base[base.length - 1]?.toLowerCase() === cacheKey) return prev;
+          const items = [...base, target];
+          return { items, idx: items.length - 1 };
+        });
+      } else if (typeof opts.nextHistoryIdx === 'number') {
+        const nextIdx = opts.nextHistoryIdx;
+        setHistState((prev) => ({ ...prev, idx: nextIdx }));
+      }
+
+      const cached = !force ? cacheRef.current.get(cacheKey) : undefined;
+      if (cached) {
+        scanSeqRef.current += 1;
+        setScanning(false);
+        setNodes(cached);
+        setFromCache(true);
+        return;
+      }
+
+      const seq = ++scanSeqRef.current;
+      setScanning(true);
+      setFromCache(false);
+      try {
+        const res = await api.diskScanUsage(target);
+        if (seq !== scanSeqRef.current) return;
+        cacheRef.current.set(cacheKey, res);
+        setNodes(res);
+      } catch (e) {
+        if (seq !== scanSeqRef.current) return;
+        pushToast({ type: 'error', title: '扫描目录失败', detail: String(e) });
+      } finally {
+        if (seq === scanSeqRef.current) setScanning(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const activeDir = currentPath || normalizeWinPath(root);
+  const parentPath = useMemo(() => getParentWinPath(activeDir), [activeDir]);
+  const breadcrumbs = useMemo(() => buildBreadcrumbs(activeDir), [activeDir]);
+  const totalBytes = useMemo(() => nodes.reduce((sum, n) => sum + n.sizeBytes, 0), [nodes]);
+  const canBack = histState.idx > 0;
+  const canForward = histState.idx >= 0 && histState.idx < histState.items.length - 1;
+
+  useEffect(() => {
+    if (!externalNav || externalNav.seq === lastExtSeqRef.current) return;
+    lastExtSeqRef.current = externalNav.seq;
+    void navigate(externalNav.path, { force: false, recordHistory: true });
+  }, [externalNav, navigate]);
+
+  const toggleSort = (key: 'name' | 'size' | 'count') =>
+    setSortState((prev) => (prev.key === key ? { key, asc: !prev.asc } : { key, asc: key === 'name' }));
+
+  const visibleNodes = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    const list = q ? nodes.filter((n) => n.name.toLowerCase().includes(q)) : nodes;
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      if (sortState.key === 'name') cmp = a.name.localeCompare(b.name, 'zh-CN');
+      else if (sortState.key === 'count') cmp = a.itemCount - b.itemCount;
+      else cmp = a.sizeBytes - b.sizeBytes;
+      return sortState.asc ? cmp : -cmp;
+    });
+  }, [nodes, filterText, sortState]);
+
+  const handleTrash = async (n: DiskUsageNode) => {
+    const ok = await confirm({
+      title: `将「${n.name}」移入回收站？`,
+      message: `路径：${n.path}\n大小：${formatBytes(n.sizeBytes)}\n\n将通过 Windows 回收站安全移除（可在回收站中还原）。`,
+      danger: true,
+      confirmLabel: '移入回收站',
+    });
+    if (!ok) return;
+    try {
+      await api.diskMoveToTrash(n.path);
+      pushToast({ type: 'success', title: `已移入回收站：${n.name}` });
+      cacheRef.current.delete(activeDir.toLowerCase());
+      void navigate(activeDir, { force: true, recordHistory: false });
     } catch (e) {
-      pushToast({ type: 'error', title: '扫描目录失败', detail: String(e) });
-    } finally {
-      setScanning(false);
+      pushToast({ type: 'error', title: '移入回收站失败', detail: String(e) });
     }
   };
 
+  const goBack = useCallback(() => {
+    if (!canBack) return;
+    const nextIdx = histState.idx - 1;
+    void navigate(histState.items[nextIdx], { recordHistory: false, nextHistoryIdx: nextIdx });
+  }, [canBack, histState, navigate]);
+
+  const goForward = useCallback(() => {
+    if (!canForward) return;
+    const nextIdx = histState.idx + 1;
+    void navigate(histState.items[nextIdx], { recordHistory: false, nextHistoryIdx: nextIdx });
+  }, [canForward, histState, navigate]);
+
+  const goUp = useCallback(() => {
+    if (!parentPath) return;
+    void navigate(parentPath, { force: false, recordHistory: true });
+  }, [navigate, parentPath]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (useAppStore.getState().activePage !== 'ops-tools') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        goBack();
+      } else if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        goForward();
+      } else if (e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        goUp();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [goBack, goForward, goUp]);
+
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
-      <div className="flex flex-wrap items-center gap-2 shrink-0">
-        <input value={root} onChange={(e) => setRoot(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void scan(); }} className="input-field flex-1 min-w-[240px] px-3 py-1.5 font-mono text-[12px]" placeholder="C:\ 或 D:\projects" />
+    <div className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden">
+      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <button
+          disabled={!canBack}
+          onClick={goBack}
+          className="btn-ghost p-1.5 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+          title="后退 (Alt+←)"
+        >
+          <ArrowLeft size={14} />
+        </button>
+        <button
+          disabled={!canForward}
+          onClick={goForward}
+          className="btn-ghost p-1.5 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+          title="前进 (Alt+→)"
+        >
+          <ArrowRight size={14} />
+        </button>
+        <button
+          disabled={!parentPath}
+          onClick={goUp}
+          className="btn-ghost flex items-center gap-1 px-2 py-1.5 text-[12px] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap"
+          title={parentPath ? `返回上一级：${parentPath} (Alt+↑)` : '已是根目录'}
+        >
+          <ArrowUp size={13} /> 上一级
+        </button>
+        <input
+          value={root}
+          onChange={(e) => setRoot(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void navigate(root, { force: true, recordHistory: true });
+          }}
+          className="input-field flex-1 min-w-[220px] px-3 py-1.5 font-mono text-[12px]"
+          placeholder="C:\ 或 D:\projects"
+        />
+        <button
+          disabled={scanning}
+          onClick={() => void navigate(activeDir || root, { force: true, recordHistory: false })}
+          className="btn-ghost p-1.5 cursor-pointer disabled:opacity-45"
+          title="重新扫描当前目录（忽略缓存）"
+        >
+          <RefreshCw size={13} className={scanning ? 'animate-spin' : ''} />
+        </button>
         <button
           onClick={async () => {
             const p = await openFileDialog({ directory: true });
-            if (typeof p === 'string') void scan(p);
+            if (typeof p === 'string') void navigate(p, { force: true, recordHistory: true });
           }}
-          className="btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-[12px] cursor-pointer"
+          className="btn-ghost flex items-center gap-1 px-2.5 py-1.5 text-[12px] cursor-pointer whitespace-nowrap"
         >
           <FolderOpen size={13} /> 选择目录
         </button>
-        <button disabled={scanning} onClick={() => void scan()} className="btn-accent px-4 py-1.5 text-[12px] cursor-pointer">
+        <button
+          disabled={scanning}
+          onClick={() => void navigate(root, { force: true, recordHistory: true })}
+          className="btn-accent px-4 py-1.5 text-[12px] cursor-pointer whitespace-nowrap disabled:opacity-55"
+        >
           {scanning ? '扫描中...' : '开始分析'}
         </button>
       </div>
 
+      {/* Drive Quick Switch & Filter Row */}
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+        {disks.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {disks.map((drv) => {
+              const norm = normalizeWinPath(drv);
+              const isAct = activeDir.toLowerCase().startsWith(norm.toLowerCase());
+              return (
+                <button
+                  key={drv}
+                  onClick={() => void navigate(norm, { force: false, recordHistory: true })}
+                  className="btn-ghost px-2 py-0.5 font-mono text-[11px] cursor-pointer"
+                  style={{
+                    background: isAct ? 'var(--accent-soft)' : undefined,
+                    color: isAct ? 'var(--accent)' : 'var(--text-secondary)',
+                    borderColor: isAct ? 'var(--accent)' : undefined,
+                  }}
+                >
+                  {norm}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>双击目录或点击「进入」逐层下钻</span>
+        )}
+        <div className="relative">
+          <input
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape') setFilterText(''); }}
+            placeholder="过滤当前层名称 (Esc 清空)..."
+            className="input-field w-52 px-2.5 pr-7 py-1 text-[11.5px]"
+          />
+          {filterText && (
+            <button onClick={() => setFilterText('')} className="absolute right-2 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer" title="清空">
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Clickable Breadcrumb Bar */}
+      {breadcrumbs.length > 0 && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[11.5px] shrink-0"
+          style={{ background: 'var(--bg-editor)', border: '1px solid var(--border)' }}
+        >
+          <div className="flex flex-wrap items-center gap-0.5 min-w-0 font-mono">
+            {breadcrumbs.map((crumb, idx) => {
+              const isLast = idx === breadcrumbs.length - 1;
+              return (
+                <React.Fragment key={crumb.path}>
+                  {idx > 0 && <ChevronRight size={12} className="opacity-45 shrink-0" />}
+                  <button
+                    onClick={() => {
+                      if (!isLast) void navigate(crumb.path, { force: false, recordHistory: true });
+                    }}
+                    className={`rounded px-1.5 py-0.5 truncate max-w-[220px] ${
+                      isLast ? 'font-semibold cursor-default' : 'hover:bg-[var(--hover-bg)] cursor-pointer'
+                    }`}
+                    style={{ color: isLast ? 'var(--accent)' : 'var(--text-secondary)' }}
+                    title={crumb.path}
+                  >
+                    {crumb.label}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </div>
+          {nodes.length > 0 && (
+            <div className="flex items-center gap-2 text-[11px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+              {fromCache && (
+                <span className="rounded px-1.5 py-0.5 text-[10px]" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                  已缓存
+                </span>
+              )}
+              <span className="font-mono">
+                {nodes.length} 项 · {formatBytes(totalBytes)}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="flex-1 overflow-auto rounded-lg" style={{ border: '1px solid var(--border)' }}>
         <table className="data-table">
-          <thead><tr><th>名称（双击目录继续下钻）</th><th className="w-28">大小</th><th className="w-44">占比</th><th className="w-20">文件数</th><th className="w-16 text-right">打开</th></tr></thead>
+          <thead>
+            <tr>
+              <th onClick={() => toggleSort('name')} className="cursor-pointer hover:text-[var(--accent)]">
+                名称 {sortState.key === 'name' ? (sortState.asc ? '↑' : '↓') : ''}
+              </th>
+              <th onClick={() => toggleSort('size')} className="w-28 cursor-pointer hover:text-[var(--accent)]">
+                大小 {sortState.key === 'size' ? (sortState.asc ? '↑' : '↓') : ''}
+              </th>
+              <th className="w-44">占比</th>
+              <th onClick={() => toggleSort('count')} className="w-24 cursor-pointer hover:text-[var(--accent)]">
+                文件数 {sortState.key === 'count' ? (sortState.asc ? '↑' : '↓') : ''}
+              </th>
+              <th className="w-32 text-right">操作</th>
+            </tr>
+          </thead>
           <tbody>
-            {nodes.map((n) => (
-              <tr key={n.path} onDoubleClick={() => { if (n.isDir) void scan(n.path); }} className={n.isDir ? 'cursor-pointer' : ''}>
+            {parentPath && (
+              <tr
+                onClick={goUp}
+                className="cursor-pointer hover:bg-[var(--hover-bg)]"
+                title={`点击返回上一级：${parentPath}`}
+              >
+                <td colSpan={5} className="font-mono text-[12px]" style={{ color: 'var(--accent)' }}>
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <CornerLeftUp size={13} /> .. 返回上一级
+                    <span className="opacity-55 font-normal truncate max-w-[420px]">({parentPath})</span>
+                  </span>
+                </td>
+              </tr>
+            )}
+            {visibleNodes.map((n) => (
+              <tr
+                key={n.path}
+                onDoubleClick={() => {
+                  if (n.isDir) void navigate(n.path, { force: false, recordHistory: true });
+                }}
+                className={n.isDir ? 'cursor-pointer' : ''}
+              >
                 <td className="font-mono text-[12px]">{n.isDir ? '📁 ' : '📄 '}{n.name}</td>
                 <td className="font-mono font-semibold">{formatBytes(n.sizeBytes)}</td>
                 <td>
@@ -537,10 +1095,55 @@ const DiskUsageTab: React.FC = () => {
                 </td>
                 <td className="font-mono text-[11px] opacity-70">{n.itemCount}</td>
                 <td className="text-right">
-                  <button onClick={() => void api.openPathInExplorer(n.path)} className="opacity-70 hover:opacity-100 cursor-pointer"><FolderOpen size={13} /></button>
+                  <div className="inline-flex items-center gap-1">
+                    {n.isDir && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void navigate(n.path, { force: false, recordHistory: true });
+                        }}
+                        className="btn-ghost px-1.5 py-0.5 text-[10.5px] cursor-pointer"
+                        style={{ color: 'var(--accent)' }}
+                        title={`进入 ${n.name}`}
+                      >
+                        进入
+                      </button>
+                    )}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void api.openPathInExplorer(n.path);
+                      }}
+                      className="btn-ghost p-1 opacity-75 hover:opacity-100 cursor-pointer"
+                      title="在资源管理器中打开"
+                    >
+                      <FolderOpen size={13} />
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleTrash(n);
+                      }}
+                      className="btn-ghost p-1 text-red-400 opacity-75 hover:opacity-100 cursor-pointer"
+                      title="移入回收站（可还原）"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
+            {!scanning && visibleNodes.length === 0 && (
+              <tr>
+                <td colSpan={5} className="py-10 text-center text-[12px]" style={{ color: 'var(--text-secondary)' }}>
+                  {filterText.trim()
+                    ? '当前层未匹配到符合过滤条件的项'
+                    : currentPath
+                      ? '当前目录为空或无读取权限'
+                      : '选择目录后点击「开始分析」查看空间占用'}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -557,6 +1160,9 @@ const LogTailTab: React.FC = () => {
   const [tailing, setTailing] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [level, setLevel] = useState<'ALL' | 'ERROR' | 'WARN' | 'INFO'>('ALL');
+  const [autoScroll, setAutoScroll] = useState(true);
+  const autoScrollRef = useRef(true);
+  autoScrollRef.current = autoScroll;
   const offsetRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -568,9 +1174,11 @@ const LogTailTab: React.FC = () => {
       if (chunk.content) {
         const added = chunk.content.replace(/\r\n/g, '\n').split('\n');
         setLines((prev) => (reset ? added : [...prev, ...added].slice(-2000)));
-        requestAnimationFrame(() => {
-          if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-        });
+        if (autoScrollRef.current) {
+          requestAnimationFrame(() => {
+            if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+          });
+        }
       }
     } catch (e) {
       pushToast({ type: 'error', title: '读取日志失败', detail: String(e) });
@@ -620,7 +1228,40 @@ const LogTailTab: React.FC = () => {
           <option value="WARN">WARN</option>
           <option value="INFO">INFO</option>
         </select>
-        <input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="关键字过滤..." className="input-field w-40 px-2.5 py-1.5 text-[11.5px]" />
+        <div className="relative">
+          <input value={keyword} onChange={(e) => setKeyword(e.target.value)} placeholder="关键字过滤..." className="input-field w-40 px-2.5 pr-7 py-1.5 text-[11.5px]" />
+          {keyword && (
+            <button onClick={() => setKeyword('')} className="absolute right-2 top-1/2 -translate-y-1/2 opacity-55 hover:opacity-100 cursor-pointer" title="清空">
+              <X size={12} />
+            </button>
+          )}
+        </div>
+        <label className="flex items-center gap-1 text-[11.5px] cursor-pointer whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
+          <input type="checkbox" checked={autoScroll} onChange={(e) => setAutoScroll(e.target.checked)} className="accent-[var(--accent)]" />
+          自动滚底
+        </label>
+        <span className="text-[11px] font-mono opacity-65 whitespace-nowrap">
+          {visibleLines.length}/{lines.length}
+        </span>
+        <button
+          disabled={visibleLines.length === 0}
+          onClick={async () => {
+            await copyToClipboard(visibleLines.join('\n'));
+            pushToast({ type: 'success', title: `已复制 ${visibleLines.length} 行日志` });
+          }}
+          className="btn-ghost p-1.5 cursor-pointer disabled:opacity-40"
+          title="复制当前可见日志"
+        >
+          <Copy size={13} />
+        </button>
+        <button
+          disabled={lines.length === 0}
+          onClick={() => setLines([])}
+          className="btn-ghost p-1.5 cursor-pointer disabled:opacity-40"
+          title="清空当前显示（不影响源文件）"
+        >
+          <Trash2 size={13} />
+        </button>
         <button
           disabled={lines.length === 0}
           onClick={() => {

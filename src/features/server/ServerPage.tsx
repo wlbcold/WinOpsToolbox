@@ -79,8 +79,15 @@ export const ServerPage: React.FC = () => {
 
   useEffect(() => {
     const close = () => setCtx(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtx(null);
+    };
     window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -639,6 +646,15 @@ export const ServerPage: React.FC = () => {
                     setSelectedServerId(s.server.id);
                     setFullSftpMode(false);
                   }}
+                  onAuxClick={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      const next = sessions.filter((x) => x.id !== s.id);
+                      setSessions(next);
+                      if (activeSessionId === s.id) setActiveSessionId(next[0]?.id ?? '');
+                    }
+                  }}
+                  title="中键点击关闭会话标签"
                   className="flex items-center gap-1.5 rounded-t-md px-3 py-1.5 text-[12px] cursor-pointer whitespace-nowrap transition"
                   style={{
                     background: act ? 'var(--bg-editor)' : 'transparent',

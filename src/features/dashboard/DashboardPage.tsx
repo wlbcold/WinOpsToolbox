@@ -41,7 +41,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   txHistory,
   onRefresh,
 }) => {
-  const setActivePage = useAppStore((s) => s.setActivePage);
+  const { setActivePage, openOpsTab } = useAppStore();
   const [logs, setLogs] = useState<OperationLogItem[]>([]);
 
   useEffect(() => {
@@ -58,7 +58,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     { label: '数据库 / SQL', desc: '智能补全 · Navicat 筛选', icon: <Database size={18} />, page: 'database' as const },
     { label: 'SSH 终端', desc: '分屏 / 广播 / ProxyJump', icon: <Terminal size={18} />, page: 'server' as const },
     { label: '运维套件', desc: 'Hosts / PATH / 磁盘 / 日志', icon: <SlidersHorizontal size={18} />, page: 'ops-tools' as const },
-    { label: '开发工具箱', desc: '15 项离线开发与 API 工具', icon: <Hammer size={18} />, page: 'devtools' as const },
+    { label: '开发工具箱', desc: '18 项离线开发与 API 工具', icon: <Hammer size={18} />, page: 'devtools' as const },
     { label: 'Docker 管理', desc: '容器与镜像', icon: <Container size={18} />, page: 'docker' as const },
     { label: '网络诊断', desc: 'Ping / DNS / SSL 证书', icon: <Globe size={18} />, page: 'network' as const },
     { label: 'Windows 服务', desc: '状态与启停', icon: <Wrench size={18} />, page: 'system-services' as const },
@@ -169,9 +169,23 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               }}
             />
           </div>
-          <div className="mt-2 flex justify-between text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+          <div className="mt-2 flex justify-between items-center text-[11px]" style={{ color: 'var(--text-secondary)' }}>
             <span>{primaryDisk?.mountPoint ?? 'C:\\'}</span>
-            <span>{snapshot ? `${snapshot.disks.length} 个磁盘卷` : ''}</span>
+            {primaryDisk ? (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openOpsTab('disk', primaryDisk.mountPoint);
+                }}
+                className="hover:underline cursor-pointer"
+                style={{ color: 'var(--accent)' }}
+                title={`跳转至运维套件分析 ${primaryDisk.mountPoint}`}
+              >
+                分析空间 →
+              </button>
+            ) : (
+              <span>{snapshot ? `${snapshot.disks.length} 个磁盘卷` : ''}</span>
+            )}
           </div>
         </div>
 
@@ -251,9 +265,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <ShieldCheck size={15} style={{ color: 'var(--accent)' }} />
               近期操作审计
             </h2>
-            <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-              本地 SQLite 留存
-            </span>
+            <button
+              onClick={() => openOpsTab('audit')}
+              className="text-[11.5px] hover:underline cursor-pointer"
+              style={{ color: 'var(--accent)' }}
+            >
+              查看全部审计日志 →
+            </button>
           </div>
           {logs.length === 0 ? (
             <div className="py-8 text-center text-[12.5px]" style={{ color: 'var(--text-secondary)' }}>
